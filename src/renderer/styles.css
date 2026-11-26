@@ -2280,3 +2280,8 @@ body {
 .compact-memory-btn { padding: 7px 14px; font-size: 13px; }
 .compact-memory-note { color: var(--text); }
 .compact-memory-warning { color: var(--fit-good); }
+
+/* Maths (KaTeX, chat.js renderMath): a wide formula scrolls instead of overflowing the message */
+.message-text .katex { font-size: 1.08em; }
+.message-text .katex-display { margin: 0.6em 0; padding: 2px 0; overflow-x: auto; overflow-y: hidden; }
+.message-text code + .katex, .message-text .katex-error { color: inherit; }

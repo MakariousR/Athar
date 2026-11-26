@@ -2110,13 +2110,83 @@ function stripCitations(text) {
     .replace(/[ \t]*\(\s*(?:see\s*)?\)/gi, ''); // "(see [M1])" leftovers
 }
 
+// ==== Maths: LaTeX in answers, rendered with KaTeX ====
+// Models write maths in LaTeX: \( ... \) or $ ... $ inline, \[ ... \] or $$ ... $$ on its
+// own line. Markdown would eat the backslashes ("\(" -> "("), so the maths is taken
+// out first, replaced by placeholders, and put back as KaTeX (bundled in
+// vendor/katex, works offline) once the Markdown is HTML. Code is left alone.
+const MATH_PATTERNS = [
+  { re: /\$\$([\s\S]+?)\$\$/g, display: true },
+  { re: /\\\[([\s\S]+?)\\\]/g, display: true },
+  { re: /\\\(([\s\S]+?)\\\)/g, display: false },
+  // $x$: no space just inside the $ signs and no digit right after the closing one,
+  // so prices ("$5 and $10", "$10-$20") stay text
+  { re: /(?<![\\$\w])\$(?=[^\s$])([^$\n]+?)(?<=[^\s\\])\$(?![\d$])/g, display: false }
+];
+const MATH_TOKEN = (i) => `ATHARMATH${i}X`;
+const mathCache = new Map();
+
+/** "...\(x^2\)..." -> { text: "...ATHARMATH0X...", maths: [{ tex: 'x^2', display: false }] } (not inside code). */
+function extractMath(text) {
+  const maths = [];
+  // Fenced code blocks and `inline code` are kept as they are
+  const parts = String(text).split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g);
+  const out = parts.map((part, i) => {
+    if (i % 2 === 1) return part;
+    let s = part;
+    for (const { re, display } of MATH_PATTERNS) {
+      s = s.replace(re, (whole, tex) => {
+        if (!tex.trim()) return whole;
+        maths.push({ tex: tex.trim(), display });
+        return MATH_TOKEN(maths.length - 1);
+      });
+    }
+    return s;
+  });
+  return { text: out.join(''), maths };
+}
+
+/** One formula as HTML; a formula KaTeX can't read is shown as written. */
+function renderMath({ tex, display }) {
+  const key = `${display ? 'D' : 'I'}${tex}`;
+  if (mathCache.has(key)) return mathCache.get(key);
+  let html;
+  if (window.katex) {
+    try {
+      html = window.katex.renderToString(tex, { displayMode: display, throwOnError: true, output: 'html', trust: false, strict: 'ignore' });
+    } catch { /* below */ }
+  }
+  if (!html) {
+    const code = document.createElement('code');
+    code.textContent = display ? `\\[ ${tex} \\]` : `\\( ${tex} \\)`;
+    html = code.outerHTML;
+  }
+  if (mathCache.size > 500) mathCache.clear(); // answers are re-rendered while streaming: keep it bounded
+  mathCache.set(key, html);
+  return html;
+}
+
+function restoreMath(html, maths) {
+  if (!maths.length) return html;
+  // A formula on its own line has its own spacing: the line breaks Markdown puts
+  // around it (one formula per line) would leave big gaps between steps
+  return html.replace(/(<br\s*\/?>\s*)?ATHARMATH(\d+)X(\s*<br\s*\/?>)?/g, (token, before, n, after) => {
+    const m = maths[n];
+    if (!m) return token;
+    return m.display ? renderMath(m) : `${before || ''}${renderMath(m)}${after || ''}`;
+  });
+}
+
 function renderMarkdown(text) {
   if (!text) return '';
   // Collapse multiple blank lines before numbered headers, bold lines, and bullet points
   let cleaned = text
     .replace(/\n\s*\n+(\s*(\d+\.|\*\*|[\u2022\u25E6\u25CB\u2023\u2013\-\*]))/g, '\n$1')
     .replace(/(\n\s*){3,}/g, '\n\n'); // Never allow more than 2 consecutive newlines anywhere
-  if (window.marked) return sanitizeHtml(window.marked.parse(cleaned, { breaks: true, gfm: true }));
+  if (window.marked) {
+    const { text: withoutMath, maths } = extractMath(cleaned);
+    return sanitizeHtml(restoreMath(window.marked.parse(withoutMath, { breaks: true, gfm: true }), maths));
+  }
   const d = document.createElement('div');
   d.textContent = cleaned;
   return d.innerHTML;

@@ -120,6 +120,17 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.`
 });
 
+// KaTeX (maths in answers), bundled in src/renderer/vendor/katex with its fonts; license kept next to it
+const katexDir = path.join(ROOT, 'src/renderer/vendor/katex');
+const katexVersion = (fs.readFileSync(path.join(katexDir, 'katex.min.js'), 'utf8').match(/version:"([\d.]+)"/) || [])[1] || '';
+entries.set(`katex@${katexVersion}`, {
+  name: 'katex',
+  version: katexVersion,
+  license: 'MIT',
+  homepage: 'https://katex.org/',
+  text: fs.readFileSync(path.join(katexDir, 'LICENSE'), 'utf8').trim()
+});
+
 const sorted = [...entries.values()].sort((a, b) => a.name.localeCompare(b.name));
 const line = '='.repeat(78);
 const body = sorted.map((e) => [
