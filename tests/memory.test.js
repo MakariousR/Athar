@@ -214,4 +214,28 @@ test('memory prompt block has citations and respects the size budget', () => {
   assert.strictEqual(formatMemoryContext([]), '');
 });
 
+
+test("searches ask for a query embedding; a big indexing backlog asks for the graphics card, a small one does not", async () => {
+  const calls = [];
+  const recording = async (texts, opts) => { calls.push({ n: texts.length, query: Boolean(opts && opts.query), bulk: Boolean(opts && opts.bulk) }); return fakeEmbed(texts); };
+  const { mem } = await makeIndex(tempDir("cm-mem-query-"), recording);
+  assert(calls.length > 0 && calls.every((c) => !c.query), "indexing batches are not queries");
+  assert(calls.every((c) => !c.bulk), "a small backlog doesn't ask for the card");
+  calls.length = 0;
+  await mem.search("postgres orders table index");
+  assert(calls.length > 0, "the search embedded its words");
+  assert(calls.every((c) => c.query && c.n === 1), JSON.stringify(calls));
+
+  // A big import: 100 conversations
+  calls.length = 0;
+  const big = new MemoryIndex({ dir: tempDir("cm-mem-bulk-"), embedTexts: recording, embedModel: "fake" });
+  big.importThreads(Array.from({ length: 100 }, (_, i) => ({
+    id: `bulk-${i}`, title: `Conversation ${i}`, source: "chatgpt", createTime: 1700000000 + i,
+    messages: [{ role: "user", text: `Question ${i} about invoices` }, { role: "assistant", text: `Answer ${i} about invoices and backups.` }]
+  })), "chatgpt");
+  await waitIdle(big);
+  assert(calls.reduce((n, c) => n + c.n, 0) >= 100);
+  assert(calls.every((c) => c.bulk), "a big backlog asks for the card, all of it");
+});
+
 done();

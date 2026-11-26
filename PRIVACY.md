@@ -7,7 +7,7 @@ Athar is built to keep your conversations private: **it runs on your own compute
 ## What stays on your computer
 
 - The chat histories you import from ChatGPT, Claude and Gemini
-- Your chats in Athar, your memory profile, and the search index built from them
+- Your chats in Athar, and the search index built from them
 - Files and images you attach to a chat
 - Your settings, and the project folder you choose (Athar only reads it and never changes it)
 - Your Gemini API key, if you add one — stored encrypted with your operating system's protection
@@ -34,7 +34,7 @@ Each request below goes directly from your computer to the service named; the au
 | You choose to install Ollama | ollama.com and GitHub | A download of the official Ollama installer |
 | You download an AI model | The Ollama model library, through Ollama | A download request for that model |
 
-These services receive the information any website receives when you visit it, such as your IP address, and handle it under their own privacy policies. Apart from the Gemini rows above, Athar does not send your imported history, your chats, your memory profile or your files to any of them; web searches carry only search words.
+These services receive the information any website receives when you visit it, such as your IP address, and handle it under their own privacy policies. Apart from the Gemini rows above, Athar does not send your imported history, your chats or your files to any of them; web searches carry only search words.
 
 **Gemini.** What you send to a Gemini model is handled by Google under the [Gemini API terms](https://ai.google.dev/gemini-api/terms) and [Google's privacy policy](https://policies.google.com/privacy). On Google's **free** plan, Google may use what you send to improve its products, and people at Google may review it — don't use a Gemini model for anything you wouldn't want Google to see.
 
@@ -47,7 +47,6 @@ Athar sends only the excerpts relevant to each message, never your whole history
 - **Delete a chat**: it is removed from the chat list and from Athar's memory.
 - **Delete chosen conversations**: in the Memory view, choose **Select**, tick conversations and delete them, or open one and choose **Delete**. Imported ones are removed from Athar; importing an export that has them brings them back.
 - **Remove imported history**: in the Memory view, remove a source (ChatGPT, Claude or Gemini), or choose **Clear all imported history** to delete every imported conversation from Athar. Your export files are never touched.
-- **Edit or turn off the memory profile** in the Memory view.
 - **Delete everything**: uninstall Athar and delete its data folder (`%APPDATA%\Athar` on Windows).
 
 ## Children

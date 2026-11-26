@@ -29,9 +29,6 @@ Copyright (C) 2026 Makarious Robert. Free and open source under the
 - **Your memory inside Claude.** Athar is also an MCP server: connect Claude Desktop
   with one click (or Claude Code with one command), and Claude can search and read your
   Athar memory while you chat with it, using the Claude plan you already have.
-- **Memory profile.** A short summary of you (work, projects, tools, how you like
-  answers) learned from your own messages. Review it, use it in Athar, or copy it into
-  another assistant's custom instructions.
 - **Web search only when you turn it on.** The **Search** button in the message box
   (off by default) lets capable models search the web and open links. With it off,
   nothing goes online to answer you.
@@ -127,8 +124,6 @@ things that change.
   conversations and delete them together. **Clear all imported history** removes every
   imported conversation. Your export files aren't touched, so importing again brings
   them back. Deleting a chat made in Athar deletes that chat.
-- **Memory profile:** build a short summary of you from your messages, edit it, and use
-  it in Athar or copy it elsewhere.
 
 ### Models
 
@@ -152,7 +147,7 @@ have in Claude don't come back into Athar on their own: import a newer Claude ex
 
 ## Privacy
 
-Your imported history, chats, memory profile and files stay on your computer, in
+Your imported history, chats and files stay on your computer, in
 `%APPDATA%\Athar`. Athar has no server and sends nothing to its author. What goes
 online is limited to what you choose:
 
@@ -230,8 +225,7 @@ tests/                    test suites (npm test)
 ## Known limitations
 
 - Local models, especially small ones, can misremember or over-generalize. Answers cite
-  the conversations they used so you can check, and the memory profile is meant to be
-  reviewed before you use or share it.
+  the conversations they used so you can check.
 - Getting your history needs a manual export from each service; there's no official
   way to sync it automatically.
 - The interface is in English. Answers follow the language you write in, including Arabic.

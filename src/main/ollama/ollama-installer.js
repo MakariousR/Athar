@@ -7,6 +7,7 @@ const { spawn, execFile } = require('child_process');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 const { isOllamaRunning } = require('./ollama-client');
+const { serverEnv } = require('./ollama-config');
 
 /**
  * Finds, starts and (on Windows) installs Ollama, so people who have never
@@ -84,7 +85,8 @@ async function startOllama(exePath) {
   if (await isOllamaRunning()) return;
   const exe = exePath || await findOllama();
   if (!exe) throw new Error('Ollama is not installed.');
-  const child = spawn(exe, ['serve'], { detached: true, stdio: 'ignore', windowsHide: true });
+  // With the user's saved Ollama settings (compact chat memory: ollama-config.js)
+  const child = spawn(exe, ['serve'], { detached: true, stdio: 'ignore', windowsHide: true, env: await serverEnv() });
   let spawnError = null;
   child.on('error', (err) => { spawnError = err; });
   child.unref();

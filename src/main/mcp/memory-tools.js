@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { MemoryIndex, SOURCE_NAMES } = require('../memory/memory-index');
+const { readJsonStore } = require('../utils/fs-utils');
 
 const SOURCES = ['chatgpt', 'claude', 'gemini', 'app'];
 const SEARCH_DEFAULT = 8;
@@ -31,9 +32,9 @@ function readOnlyMemory({ userData, embedTexts, embedModel }) {
   let stamp = '';
   // Whether the last search could embed its words (Ollama running, with bge-m3)
   const embedState = { ok: null, error: null };
-  const trackedEmbed = async (texts) => {
+  const trackedEmbed = async (texts, opts) => {
     try {
-      const vectors = await embedTexts(texts);
+      const vectors = await embedTexts(texts, opts);
       Object.assign(embedState, { ok: true, error: null });
       return vectors;
     } catch (err) {
@@ -47,16 +48,14 @@ function readOnlyMemory({ userData, embedTexts, embedModel }) {
   }).join('|');
 
   const readSessions = () => {
-    try {
-      const sessions = JSON.parse(fs.readFileSync(sessionsPath, 'utf8'));
-      return Array.isArray(sessions) ? sessions : [];
-    } catch { return []; }
+    const sessions = readJsonStore(sessionsPath, { readOnly: true }); // a damaged file: the previous save
+    return Array.isArray(sessions) ? sessions : [];
   };
 
   function getMemory() {
     const now = signature();
     if (!index || now !== stamp) {
-      const m = new MemoryIndex({ dir: memoryDir, embedTexts: trackedEmbed, embedModel });
+      const m = new MemoryIndex({ dir: memoryDir, embedTexts: trackedEmbed, embedModel, readOnly: true });
       // Reading only: no background indexing, no saving
       m.scheduleEmbedding = () => {};
       m.saveVectors = () => {};

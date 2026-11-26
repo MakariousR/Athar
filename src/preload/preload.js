@@ -19,15 +19,6 @@ contextBridge.exposeInMainWorld('api', {
   memoryClearImported: () => ipcRenderer.invoke('memory:clear-imported'),
   memoryAttachToChat: (sessionId, threadId) => ipcRenderer.invoke('memory:attach-to-chat', sessionId, threadId),
 
-  // Portable memory profile
-  profileGet: () => ipcRenderer.invoke('profile:get'),
-  profileGenerate: (options) => ipcRenderer.invoke('profile:generate', options),
-  profileCancel: () => ipcRenderer.invoke('profile:cancel'),
-  profileSave: (patch) => ipcRenderer.invoke('profile:save', patch),
-  onProfileProgress: (cb) => {
-    ipcRenderer.removeAllListeners('profile:progress');
-    ipcRenderer.on('profile:progress', (_e, progress) => cb(progress));
-  },
   onMemoryProgress: (cb) => {
     ipcRenderer.removeAllListeners('memory:progress');
     ipcRenderer.on('memory:progress', (_e, stats) => cb(stats));
@@ -52,6 +43,9 @@ contextBridge.exposeInMainWorld('api', {
   cloudSetKey: (provider, key) => ipcRenderer.invoke('cloud:set-key', provider, key),
   cloudClearKey: (provider) => ipcRenderer.invoke('cloud:clear-key', provider),
   getHardware: () => ipcRenderer.invoke('system:hardware'),
+  // Ollama's compact chat memory (8-bit context cache): status, and on/off (restarts Ollama)
+  ollamaMemoryStatus: () => ipcRenderer.invoke('ollama:memory-status'),
+  ollamaSetCompact: (on) => ipcRenderer.invoke('ollama:set-compact', on),
   mcpStatus: () => ipcRenderer.invoke('mcp:status'),
   mcpConnectDesktop: () => ipcRenderer.invoke('mcp:connect-desktop'),
   mcpDisconnectDesktop: () => ipcRenderer.invoke('mcp:disconnect-desktop'),
@@ -71,6 +65,11 @@ contextBridge.exposeInMainWorld('api', {
   onToolPermissionRequest: (cb) => {
     ipcRenderer.removeAllListeners('tool:permission-request');
     ipcRenderer.on('tool:permission-request', (_e, data) => cb(data));
+  },
+  // A request that no longer needs an answer (Stop pressed, or it timed out)
+  onToolPermissionCancel: (cb) => {
+    ipcRenderer.removeAllListeners('tool:permission-cancel');
+    ipcRenderer.on('tool:permission-cancel', (_e, data) => cb(data));
   },
   respondToolPermission: (requestId, approved) => {
     ipcRenderer.send('tool:permission-response', { requestId, approved });

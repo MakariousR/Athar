@@ -99,4 +99,60 @@ test('a marker the model copies into its answer is taken out', () => {
   assert.strictEqual(cc.stripMarker('The capital is Canberra.'), 'The capital is Canberra.');
 });
 
+test('text cost: non-Latin scripts count double', () => {
+  assert.strictEqual(cc.textCost('hello'), 5);
+  assert.strictEqual(cc.textCost('مرحبا'), 10);
+  assert.strictEqual(cc.textCost(''), 0);
+  assert.strictEqual(cc.messageCost({ content: 'hi', images: ['a', 'b'] }), 2 + 2 * 3000);
+});
+
+test('history fits the context: newest turns kept, oldest dropped, the current message always whole', () => {
+  const turn = (role, n, extra = {}) => ({ role, content: `${role}-${n} `.padEnd(1000, 'x'), ...extra });
+  const history = [turn('user', 1), turn('assistant', 1), turn('user', 2), turn('assistant', 2), { role: 'user', content: 'now'.padEnd(50000, '!') }];
+  // Everything fits
+  let r = cc.fitHistory(history, 10000);
+  assert.strictEqual(r.messages.length, 5);
+  assert.strictEqual(r.dropped, 0);
+  // Room for two turns: the newest pair stays, and the current message is never cut
+  r = cc.fitHistory(history, 2100);
+  assert.deepStrictEqual(r.messages.map((m) => m.content.slice(0, 11)), ['user-2 xxxx', 'assistant-2', 'now!!!!!!!!']);
+  assert.strictEqual(r.messages[2].content.length, 50000);
+  // No room: only the current message
+  r = cc.fitHistory(history, -500);
+  assert.strictEqual(r.messages.length, 1);
+  assert.strictEqual(r.dropped, 4);
+});
+
+test('history: the turn where room runs out is shortened, and the result starts with the user', () => {
+  const long = { role: 'user', content: `START ${'a'.repeat(20000)} END` };
+  const reply = { role: 'assistant', content: 'short reply' };
+  const r = cc.fitHistory([long, reply, { role: 'user', content: 'and?' }], 3000);
+  assert.strictEqual(r.shortened, 1);
+  const cut = r.messages[0].content;
+  assert(cut.startsWith('START') && cut.endsWith('END'), 'start and end kept');
+  assert(/characters of this earlier message left out/.test(cut));
+  assert(cc.textCost(cut) <= 3000);
+  // A reply left without the question that led to it is dropped too
+  const r2 = cc.fitHistory([{ role: 'user', content: 'q'.repeat(5000) }, { role: 'assistant', content: 'a'.repeat(100) }, { role: 'user', content: 'next' }], 300);
+  assert.deepStrictEqual(r2.messages.map((m) => m.role), ['user']);
+  // Images of a shortened turn are left out; whole turns keep theirs
+  const r3 = cc.fitHistory([{ role: 'user', content: 'b'.repeat(9000), images: ['img'] }, { role: 'user', content: 'now' }], 2000);
+  assert.strictEqual(r3.messages[0].images, undefined);
+});
+
+test('buildMessages fits a long chat into a small local context', () => {
+  const history = [];
+  for (let i = 0; i < 12; i++) history.push({ role: i % 2 ? 'assistant' : 'user', text: `turn ${i} `.padEnd(8000, 'z') });
+  history.push({ role: 'user', text: 'What did we decide?' });
+  const msgs = client._internals.buildMessages('What did we decide?', { toolsAvailable: true }, history);
+  const total = msgs.reduce((n, m) => n + cc.textCost(m.content), 0);
+  assert(total <= 16384 * 4 * 0.75, `prompt ${total} chars fits a 16K context with room for the answer`);
+  assert.strictEqual(msgs[msgs.length - 1].content.split('\n')[0], 'What did we decide?');
+  assert(msgs.some((m) => m.content.startsWith('turn 11')), 'the newest earlier turn is kept');
+  assert(!msgs.some((m) => m.content.startsWith('turn 0 ')), 'the oldest is dropped');
+  // A cloud model gets the whole conversation
+  const cloudMsgs = client._internals.buildMessages('What did we decide?', { toolsAvailable: true, wholeConversation: true }, history);
+  assert.strictEqual(cloudMsgs.length, 14);
+});
+
 done();

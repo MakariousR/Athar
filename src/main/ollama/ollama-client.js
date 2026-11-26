@@ -146,16 +146,42 @@ async function deleteModel(modelName) {
   return { success: true };
 }
 
+// Search queries run on the CPU when the graphics card is too small to hold the
+// chat model and the search model together. Ollama then swaps them on every
+// message: measured on a 6 GB laptop card with qwen2.5:7b, ~4 s reloading bge-m3
+// plus ~7 s reloading the chat model per message (19.5 s → 8–11 s per answer).
+// A query takes ~50 ms on the CPU vs ~25 ms on the card, so this costs nothing
+// noticeable. A big indexing backlog (an import, a large file) asks for the card
+// instead: a batch of 32 passages takes ~0.6 s there vs ~13 s on the CPU, which
+// outweighs the one-time ~15 s of moving the models. Everything else (queries,
+// the few passages indexed after each answer) is sent to the CPU explicitly: left
+// to Ollama, a small batch could load the search model onto the card again and
+// bring the swapping back (seen in testing).
+let sharedCard = null; // decided once, from the hardware (below SHARED_CARD_GB: model-profile.js)
+
+async function placement({ query, bulk }) {
+  if (sharedCard === null) {
+    try {
+      const { gpu } = await getHardware();
+      sharedCard = Boolean(gpu && gpu.vramGB < modelProfiles.SHARED_CARD_GB); // no card known (Mac, Linux): Ollama decides
+    } catch { sharedCard = false; }
+  }
+  if (!sharedCard) return {};
+  return { options: { num_gpu: bulk && !query ? 999 : 0 } }; // every layer on the card : the CPU
+}
+
 /**
  * Embeds several texts in ONE request (Ollama /api/embed). Much faster than
  * one request per text when indexing thousands of memory passages.
+ * { query: true } for a search query (one short text, while the user waits);
+ * { bulk: true } for a big indexing backlog.
  */
-async function embedTexts(texts) {
+async function embedTexts(texts, { query = false, bulk = false } = {}) {
   if (!texts || texts.length === 0) return [];
   const res = await fetch(`${OLLAMA_BASE}/api/embed`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: EMBED_MODEL, input: texts, keep_alive: KEEP_ALIVE, truncate: true })
+    body: JSON.stringify({ model: EMBED_MODEL, input: texts, keep_alive: KEEP_ALIVE, truncate: true, ...(await placement({ query, bulk })) })
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
@@ -168,8 +194,9 @@ async function embedTexts(texts) {
   return data.embeddings;
 }
 
+/** One search query (attached-file search). */
 async function embedText(text) {
-  const [embedding] = await embedTexts([text]);
+  const [embedding] = await embedTexts([text], { query: true });
   return embedding;
 }
 
@@ -191,13 +218,14 @@ const { gitStatusTool, gitLogTool, gitDiffTool } = require('../tools/git-tools')
 
 // ─── Agent loop (Vercel AI SDK + ai-sdk-ollama) ──────────────────────────────
 const { ollama } = require('ai-sdk-ollama');
-const { generateText } = require('ai');
 const cloud = require('../cloud/providers');
 const { runAgentLoop } = require('./agent-loop');
 const store = require('../store/chat-store');
 const { formatMemoryContext } = require('../memory/memory-index');
 const resourceTools = require('../tools/resource-tools');
 const modelProfiles = require('./model-profile');
+const { getHardware } = require('../hardware');
+const ollamaConfig = require('./ollama-config');
 
 // ─── Context window ──────────────────────────────────────────────────────────
 // Ollama's default num_ctx is small (2k–4k tokens) and it silently truncates
@@ -209,10 +237,13 @@ const modelProfiles = require('./model-profile');
 // Every request to one model MUST use the same value: Ollama reloads the model
 // whenever num_ctx changes (numCtxFor() gives it).
 const NUM_CTX = Number(process.env.OLLAMA_NUM_CTX) || modelProfiles.DEFAULT_CTX;
-let TOOL_OUTPUT_CHARS, PRE_READ_CHARS, RANGE_READ_CHARS, MEMORY_CONTEXT_CHARS;
+let CONTEXT_CHARS, TOOL_OUTPUT_CHARS, PRE_READ_CHARS, RANGE_READ_CHARS, MEMORY_CONTEXT_CHARS;
+// Kept free for the answer and the first tool result when earlier turns are fitted in
+const REPLY_RESERVE = 0.25;
 
 /** Content budgets for a context window (≈4 characters per token). */
 function applyContextBudgets(numCtx) {
+  CONTEXT_CHARS        = numCtx * 4;
   TOOL_OUTPUT_CHARS    = Math.floor(numCtx * 4 * 0.25); // max size of ONE tool result
   PRE_READ_CHARS       = Math.floor(numCtx * 4 * 0.30); // max auto-read resource text per turn
   RANGE_READ_CHARS     = Math.floor(numCtx * 4 * 0.50); // explicit multi-page reads ("pages 1-6") may use up to half the window
@@ -250,9 +281,22 @@ async function getModelProfile(modelName) {
     const m = (await listModels()).find((x) => x.name === modelName || x.name === `${modelName}:latest`);
     if (m) sizeBytes = m.size;
   } catch { /* unknown size */ }
-  const profile = modelProfiles.buildProfile(show, sizeBytes);
+  // The graphics card's memory decides the context size when the model fits on it (Windows only; else null)
+  let vramBytes = null;
+  try {
+    const { gpu } = await getHardware();
+    if (gpu && gpu.vramGB) vramBytes = gpu.vramGB * 1024 ** 3;
+  } catch { /* unknown: sized from RAM */ }
+  // The running Ollama's context cache: compact (8-bit) fits a longer context in the same memory
+  const cacheType = ollamaConfig.currentCacheType() || 'f16';
+  const profile = modelProfiles.buildProfile(show, sizeBytes, { vramBytes, cacheType });
   if (show) profileCache.set(modelName, profile); // don't cache "unknown" — retry next time
   return profile;
+}
+
+/** Ollama restarted with other settings: context sizes are worked out again. */
+function forgetModelProfiles() {
+  profileCache.clear();
 }
 
 /** May this model search the web (with Search on)? Capable local models (14B+) with tools, and cloud models. */
@@ -319,7 +363,7 @@ function normalizeToolArgs(toolName, rawArgs) {
 const { listChatResourcesTool, readChatResourceTool } = resourceTools;
 // Semantic search over attached documents reuses the same embedding model as chat-history search.
 resourceTools.setEmbedder((text) => embedText(text), EMBED_MODEL);
-resourceTools.setBatchEmbedder((texts) => embedTexts(texts));
+resourceTools.setBatchEmbedder((texts, opts) => embedTexts(texts, opts));
 
 // ─── Links in the user's message ────────────────────────────────────────────
 /** A ")" or "]" at the end belongs to the URL only if it closes one inside it ("…/Mercury_(planet)"). */
@@ -350,8 +394,8 @@ function formatMemoryToolResult(query, { passages, note }) {
     // Written as an instruction to the model, not as text to relay: small
     // models tend to repeat tool output verbatim to the user.
     return `[search_memory found no past conversation about "${query}".] ` +
-      `Do not mention this search to the user. Answer their message now using what you already know ` +
-      `(including the user profile, if one was provided). Only if they explicitly asked about a past conversation, ` +
+      `Do not mention this search to the user. Answer their message now using what you already know. ` +
+      `Only if they explicitly asked about a past conversation, ` +
       `say briefly that you couldn't find it in their history — never invent one.`;
   }
   const blocks = passages.map((p, i) =>
@@ -654,7 +698,7 @@ CRITICAL RULES:
 
   messages.push({ role: 'system', content: systemContent });
 
-  // The user's reviewed profile + memories relevant to THIS message. They go
+  // Memories relevant to THIS message. They go
   // next to the current message (for this request only — never saved), not
   // at the end of the long system prompt: small local models mostly act on
   // what is closest to the question, and ignored both when they sat far away.
@@ -663,10 +707,9 @@ CRITICAL RULES:
     : '';
   // Which earlier replies in this chat were checked against a source, and which were not (see chat-context.js)
   const earlierBlock = (memory && memory.earlierReplies) || '';
-  const turnContext = [memory && memory.profile, memoryBlock, earlierBlock, memory && memory.offlineInstruction].filter(Boolean);
+  const turnContext = [memoryBlock, earlierBlock, memory && memory.offlineInstruction].filter(Boolean);
   if (turnContext.length) {
     const how = [
-      memory && memory.profile ? 'fit your answer to the user\'s profile (their projects, tools and stated answer preferences)' : null,
       memoryBlock ? 'if a past conversation is relevant, build on it ("last time you…") and cite it like [M1]' : null,
       earlierBlock ? 'your earlier replies in this chat are claims, not sources — the note says which were never checked' : null,
       memory && memory.offlineInstruction ? 'follow the notes below about the web' : null
@@ -689,7 +732,9 @@ CRITICAL RULES:
 
   // Conversation history
   if (conversationHistory && conversationHistory.length > 0) {
-    const recent = memory && memory.wholeConversation ? conversationHistory : conversationHistory.slice(-12);
+    const wholeConversation = Boolean(memory && memory.wholeConversation);
+    const recent = wholeConversation ? conversationHistory : conversationHistory.slice(-12);
+    const turns = [];
     for (let i = 0; i < recent.length; i++) {
       const msg  = recent[i];
       let text = msg.role === 'assistant' && markUnchecked ? chatContext.markEarlierReply(msg) : (msg.text || msg.content || '');
@@ -708,8 +753,17 @@ CRITICAL RULES:
         if (i === recent.length - 1 && msg.role === 'user' && images && images.length > 0) {
           msgObj.images = Array.from(new Set([...(msgObj.images || []), ...images]));
         }
-        messages.push(msgObj);
+        turns.push(msgObj);
       }
+    }
+    // A local model's context is small: earlier turns get the room the system
+    // prompt and the current message leave (see fitHistory). Cloud models get it all.
+    if (wholeConversation) {
+      messages.push(...turns);
+    } else {
+      const last = turns[turns.length - 1];
+      const budget = CONTEXT_CHARS * (1 - REPLY_RESERVE) - chatContext.textCost(systemContent) - (last ? chatContext.messageCost(last) : 0);
+      messages.push(...chatContext.fitHistory(turns, budget).messages);
     }
   } else {
     let effectiveUserText = preRead ? `${userText}\n\n${preRead}` : userText;
@@ -721,50 +775,6 @@ CRITICAL RULES:
 
   return messages;
 }
-
-// ─── Single Ollama generation step ───────────────────────────────────────────
-/**
- * One non-streaming completion (no tools). Used for background jobs like
- * building the memory profile. Same num_ctx/keep_alive as chat, so the model
- * isn't reloaded between these calls and normal chatting.
- */
-async function completeText(prompt, modelName = DEFAULT_MODEL, { temperature = 0.2, maxTokens = 600, signal } = {}) {
-  if (cloud.isCloudModel(modelName)) {
-    let lastError = null;
-    for (const name of await cloud.fallbackOrder(modelName)) {
-      try {
-        const { text } = await generateText({ model: cloud.createModel(name), prompt, temperature, maxOutputTokens: maxTokens, abortSignal: signal, maxRetries: 1 });
-        return String(text || '').trim();
-      } catch (err) {
-        lastError = err;
-        const info = cloud.classifyError(err);
-        if (!info || (signal && signal.aborted)) break;
-        cloud.markUnavailable(name, info); // the next model takes over
-      }
-    }
-    throw new Error(lastError ? cloud.friendlyError(lastError, modelName) : `All your ${cloud.providerName(cloud.providerOf(modelName))} models have reached their limits for now.`);
-  }
-  const profile = await getModelProfile(modelName);
-  const res = await fetch(`${OLLAMA_BASE}/api/chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    signal,
-    body: JSON.stringify({
-      model: modelName,
-      messages: [{ role: 'user', content: prompt }],
-      stream: false,
-      keep_alive: KEEP_ALIVE,
-      // Short helper calls (checks, rewrites) don't need a thinking model's reasoning
-      ...(profile.thinking ? { think: false } : {}),
-      options: { temperature, num_predict: maxTokens, num_ctx: numCtxFor(modelName) }
-    })
-  });
-  if (!res.ok) throw new Error(`Ollama chat failed: ${await res.text().catch(() => res.status)}`);
-  const data = await res.json();
-  return modelProfiles.stripThinking(data.message && data.message.content ? data.message.content : '').trim();
-}
-
-const toolNoticeShown = new Set(); // models we've already explained "no tools" for (once per app session)
 
 // ─── Main generate function ───────────────────────────────────────────────────
 /**
@@ -811,7 +821,7 @@ async function generate(
     toolNoticeShown.add(modelName);
     onStatus({
       icon: 'ℹ️',
-      text: `${modelName} can't use tools, so it answers without reading files on demand. Memory and your profile still work.`
+      text: `${modelName} can't use tools, so it answers without reading files on demand. Memory still works.`
     });
   }
 
@@ -1038,6 +1048,7 @@ module.exports = {
   EMBED_MODEL,
   PROJECT_QUESTION,
   isOllamaRunning,
+  forgetModelProfiles,
   listModels,
   checkAllModels,
   pullModel,
@@ -1045,7 +1056,6 @@ module.exports = {
   embedText,
   embedTexts,
   setMemorySearch,
-  completeText,
   modelCanSearch,
   generate,
   // exported for tests

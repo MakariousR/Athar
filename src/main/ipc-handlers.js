@@ -14,13 +14,13 @@ function indexInBackground(sessionId, resource) {
 const ollama = require('./ollama/ollama-client');
 const cloud = require('./cloud/providers');
 const ollamaInstaller = require('./ollama/ollama-installer');
+const ollamaConfig = require('./ollama/ollama-config');
 const downloads = require('./downloads');
 const store  = require('./store/chat-store');
-const { getMemory, getProfileStore } = require('./memory');
+const { getMemory } = require('./memory');
 const mcpConnect = require('./mcp/connect');
 const { getHardware } = require('./hardware');
 const { tokenize } = require('./memory/bm25');
-const { buildProfile, toChatGptInstructions, profileContext } = require('./memory/profile');
 
 let activeWorkspacePath = null;
 // Answers being written, by chat — so the Stop button can stop one
@@ -185,10 +185,7 @@ function registerIpcHandlers() {
   // Tool Permission Response listener from Renderer UI
   ipcMain.on('tool:permission-response', (event, { requestId, approved }) => {
     const resolver = pendingPermissions.get(requestId);
-    if (resolver) {
-      resolver(Boolean(approved));
-      pendingPermissions.delete(requestId);
-    }
+    if (resolver) resolver(Boolean(approved)); // removes itself from pendingPermissions
   });
 
   ipcMain.handle('ollama:check', async () => {
@@ -200,7 +197,29 @@ function registerIpcHandlers() {
 
   ipcMain.handle('app:version', () => app.getVersion());
   // Memory and graphics card, to show which local models fit this computer
-  ipcMain.handle('system:hardware', () => getHardware().catch(() => null));
+  // …and the running Ollama's context cache (compact = 8-bit), which changes what fits
+  ipcMain.handle('system:hardware', () => getHardware()
+    .then((h) => (h ? { ...h, kvCache: ollamaConfig.currentCacheType() || 'f16' } : null))
+    .catch(() => null));
+
+  // Compact chat memory (ollama-config.js): on/off, saved for Ollama, which is restarted to apply it
+  ipcMain.handle('ollama:memory-status', async () => {
+    try { return { success: true, ...(await ollamaConfig.status()) }; }
+    catch (err) { return { success: false, error: err.message }; }
+  });
+  ipcMain.handle('ollama:set-compact', async (event, on) => {
+    // Restarting Ollama would break a download or an answer being written
+    const busy = downloads.closeWarning();
+    if (busy) return { success: false, error: `${busy.message}. Try again when it has finished.` };
+    if (activeRuns.size) return { success: false, error: 'Wait until the answer being written is finished (or stop it).' };
+    try {
+      const status = await ollamaConfig.setCompact(Boolean(on), { findOllama: ollamaInstaller.findOllama, isRunning: ollama.isOllamaRunning });
+      ollama.forgetModelProfiles(); // context sizes follow the new cache
+      return { success: true, ...status };
+    } catch (err) {
+      return { success: false, error: err.message, ...(await ollamaConfig.status().catch(() => ({}))) };
+    }
+  });
 
   // Your memory in other AI apps: Athar as an MCP server ("Athar --mcp")
   const mcpLaunch = () => mcpConnect.launchCommand({ execPath: process.execPath, isPackaged: app.isPackaged, appPath: app.getAppPath() });
@@ -409,73 +428,6 @@ function registerIpcHandlers() {
     } catch (err) { return { success: false, error: err.message }; }
   });
 
-  // ─── Memory profile ────────────────────────────────────────────────────────
-  const profiles = getProfileStore();
-  let profileJob = null; // AbortController of the running generation, if any
-
-  const profileResponse = (profile) => ({
-    success: true,
-    ...profile,
-    running: Boolean(profileJob),
-    chatgpt: toChatGptInstructions(profile.markdown)
-  });
-
-  ipcMain.handle('profile:get', async () => {
-    try { return profileResponse(profiles.get()); }
-    catch (err) { return { success: false, error: err.message }; }
-  });
-
-  ipcMain.handle('profile:generate', async (event, { maxConversations = 80, modelName } = {}) => {
-    if (profileJob) return { success: false, error: 'A profile is already being built.' };
-    profileJob = new AbortController();
-    memory.pause(); // the chat model needs the GPU for this
-    try {
-      const result = await buildProfile({
-        threads: memory.allThreads(),
-        maxConversations: Math.min(Math.max(Number(maxConversations) || 80, 10), 400),
-        complete: (prompt, opts) => ollama.completeText(prompt, modelName || ollama.DEFAULT_MODEL, opts),
-        signal: profileJob.signal,
-        onProgress: (p) => { if (!event.sender.isDestroyed()) event.sender.send('profile:progress', p); }
-      });
-      const previous = profiles.get();
-      const saved = profiles.save({
-        markdown: result.markdown,
-        language: result.language,
-        conversationsUsed: result.conversationsUsed,
-        factsFound: result.factsFound,
-        generatedAt: new Date().toISOString(),
-        edited: false,
-        // first profile: on by default (it's local and editable); afterwards keep the user's choice
-        enabled: previous.generatedAt ? previous.enabled : true
-      });
-      profileJob = null;
-      return profileResponse(saved);
-    } catch (err) {
-      return { success: false, error: err.message, cancelled: err.message === 'Cancelled' };
-    } finally {
-      profileJob = null;
-      memory.resume();
-    }
-  });
-
-  ipcMain.handle('profile:cancel', async () => {
-    if (profileJob) profileJob.abort();
-    return { success: true };
-  });
-
-  ipcMain.handle('profile:save', async (event, { markdown, enabled } = {}) => {
-    try {
-      const patch = {};
-      if (typeof markdown === 'string') {
-        const current = profiles.get();
-        patch.markdown = markdown.slice(0, 20000);
-        if (markdown !== current.markdown) patch.edited = true;
-      }
-      if (typeof enabled === 'boolean') patch.enabled = enabled;
-      return profileResponse(profiles.save(patch));
-    } catch (err) { return { success: false, error: err.message }; }
-  });
-
   // Chosen conversations: imported ones leave the memory (a later import brings them back);
   // chats made in Athar are deleted, as from the chat list
   ipcMain.handle('memory:delete-threads', async (event, ids) => {
@@ -577,9 +529,6 @@ function registerIpcHandlers() {
           console.warn('Memory search failed:', err.message);
         }
       }
-      // The user's reviewed memory profile, if they enabled it
-      const profile = profiles.get();
-      if (profile.enabled && profile.markdown) memoryResult.profile = profileContext(profile.markdown);
 
       const memorySources = memoryResult.passages.map((p, i) => ({
         ref: `M${i + 1}`,
@@ -606,11 +555,25 @@ function registerIpcHandlers() {
       // Only used as a fallback if generate() somehow returns nothing.
       let visibleReply = '';
 
-      // Real-time user permission prompt handler
+      // Asks the user in the window. Answered "no" (and the prompt closed) when they
+      // press Stop or don't answer within 5 minutes: before, Stop left the prompt up
+      // and the answer waiting until the timeout.
       const onRequestPermission = ({ toolName, args }) => {
+        if (controller.signal.aborted) return Promise.resolve(false);
         return new Promise((resolve) => {
           const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-          pendingPermissions.set(requestId, resolve);
+          const finish = (approved, { closePrompt = false } = {}) => {
+            if (!pendingPermissions.has(requestId)) return;
+            pendingPermissions.delete(requestId);
+            clearTimeout(timer);
+            controller.signal.removeEventListener('abort', onStop);
+            if (closePrompt && !event.sender.isDestroyed()) event.sender.send('tool:permission-cancel', { requestId });
+            resolve(approved);
+          };
+          const onStop = () => finish(false, { closePrompt: true });
+          const timer = setTimeout(onStop, 5 * 60 * 1000);
+          controller.signal.addEventListener('abort', onStop, { once: true });
+          pendingPermissions.set(requestId, (approved) => finish(approved));
 
           event.sender.send('tool:permission-request', {
             requestId,
@@ -618,14 +581,6 @@ function registerIpcHandlers() {
             args,
             workspaceDir: effectiveWorkspace
           });
-
-          // 5-minute timeout fallback
-          setTimeout(() => {
-            if (pendingPermissions.has(requestId)) {
-              pendingPermissions.delete(requestId);
-              resolve(false);
-            }
-          }, 5 * 60 * 1000);
         });
       };
 

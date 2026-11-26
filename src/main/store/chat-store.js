@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { app } = require('electron');
-const { atomicWrite } = require('../utils/fs-utils');
+const { atomicWrite, writeJsonStore, readJsonStore } = require('../utils/fs-utils');
 
 /**
  * Storage layout
@@ -143,19 +143,15 @@ function removeResourceFiles(sessionId, resId) {
 // ─── Sessions ────────────────────────────────────────────────────────────────
 
 function loadSessions() {
-  const p = getStorePath();
-  if (!fs.existsSync(p)) return [];
-  let sessions;
-  try {
-    sessions = JSON.parse(fs.readFileSync(p, 'utf-8'));
-  } catch {
-    return [];
-  }
+  // A damaged file is set aside and the previous save is used — never treated as
+  // "no chats", which the next save would write over every chat (see fs-utils.js)
+  const sessions = readJsonStore(getStorePath());
   return Array.isArray(sessions) ? sessions : [];
 }
 
-function saveSessions(sessions) {
-  atomicWrite(getStorePath(), JSON.stringify(sessions));
+/** { forget: true } when the save deletes something, so the backup doesn't keep it (fs-utils.js). */
+function saveSessions(sessions, { forget = false } = {}) {
+  writeJsonStore(getStorePath(), JSON.stringify(sessions), { forget });
 }
 
 function createSession(title = 'New chat') {
@@ -274,7 +270,7 @@ function removeSessionResource(sessionId, idOrName) {
   const removed = session.resources.filter((r) => r.id === idOrName || r.name.toLowerCase() === key);
   session.resources = session.resources.filter((r) => !removed.includes(r));
   removed.forEach((r) => removeResourceFiles(sessionId, r.id));
-  saveSessions(sessions);
+  saveSessions(sessions, { forget: removed.length > 0 });
   return removed.length > 0;
 }
 
@@ -327,7 +323,7 @@ function appendMessage(sessionId, role, text, images = [], documents = [], extra
 
 function deleteSession(id) {
   const sessions = loadSessions().filter((s) => s.id !== id);
-  saveSessions(sessions);
+  saveSessions(sessions, { forget: true });
   try { fs.rmSync(getResourceDir(id), { recursive: true, force: true }); } catch {}
   try { fs.rmSync(getImageDir(id), { recursive: true, force: true }); } catch {}
 }

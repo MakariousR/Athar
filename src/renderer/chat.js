@@ -128,37 +128,143 @@ function loadHardware() {
   return hardwareLoading;
 }
 
+// The graphics-card rules of src/main/ollama/model-profile.js (cardRoom, cardNeed):
+// the catalog's vram/vramMin are the card size a model needs (16K / 8K context),
+// including Ollama's own ~2.3 GB; a card of 16 GB or more also holds the search model.
+const CARD_FIXED_GB = 2.3;
+const SHARED_CARD_GB = 16;
+const SEARCH_MODEL_CARD_GB = 0.7;
+const MOSTLY_ON_CARD = 0.7; // measured: qwen2.5:7b with 76% on a 6 GB card writes 16–22 words/s
+
 /**
  * How a local model would run on this computer:
- *   gpu    all of it on the graphics card — fast
- *   ram    in the computer's memory (partly on the graphics card if there is one) — slower
- *   tight  only with a shorter context, and little memory left for other programs
- *   no     too big for this computer
+ *   gpu     all of it on the graphics card — fast
+ *   gpu8    all of it on the card with an 8K chat context (Athar shortens it to stay there) — fast
+ *   mostly  most of it on the card, the rest on the processor — a little slower
+ *   ram     mostly on the processor — slower (a mixture of experts less so)
+ *   tight   only with a shorter context, and little memory left for other programs
+ *   no      too big for this computer
  */
+// With Ollama's compact chat memory (8-bit context cache, hardware.kvCache) the context
+// takes about half the memory (model-profile.js cacheScale). The catalog's figures are for
+// the full-size cache; its share of them follows from ram − ramMin, the cache for (ctx − 4K) tokens.
+const CACHE_SCALE = { f16: 1, q8_0: 34 / 64, q4_0: 18 / 64 };
+
+/** A model's card and memory needs on this computer: { vram, vramMin, ram, ramMin } in GB. */
+function requirementsFor(entry) {
+  const vramMin = entry.vramMin !== undefined ? entry.vramMin : entry.vram;
+  const base = { vram: entry.vram, vramMin, ram: entry.ram, ramMin: entry.ramMin };
+  const scale = CACHE_SCALE[hardware && hardware.kvCache] || 1;
+  if (scale === 1) return base;
+  const min = Math.min(4096, entry.maxContext || 4096);
+  const cachePerToken = entry.ctx > min ? (0.75 * (entry.ram - entry.ramMin)) / (entry.ctx - min) : 0; // GB, full size
+  const saved = (tokens) => cachePerToken * tokens * (1 - scale);
+  const up = (x) => Math.ceil(x * 10 - 1e-9) / 10;
+  return {
+    vram: up(entry.vram - saved(entry.ctx)),
+    vramMin: up(vramMin - saved(Math.min(8192, entry.ctx))),
+    ram: up(entry.ram - saved(entry.ctx) / 0.75),
+    ramMin: up(entry.ramMin - saved(min) / 0.75)
+  };
+}
+
 function modelFit(entry) {
   if (!entry || !hardware || entry.vram === undefined) return null;
-  if (hardware.gpu && entry.vram <= hardware.gpu.vramGB) return 'gpu';
-  if (entry.ram <= hardware.ramGB) return 'ram';
-  if (entry.ramMin <= hardware.ramGB) return 'tight';
+  const need = requirementsFor(entry);
+  const card = hardware.gpu ? hardware.gpu.vramGB : 0;
+  const room = card - (card >= SHARED_CARD_GB ? SEARCH_MODEL_CARD_GB : 0);
+  if (card && need.vram <= room) return 'gpu';
+  if (card && need.vramMin <= room) return 'gpu8';
+  // What part of the model the card holds, which then doesn't need the computer's memory —
+  // except on a Mac (gpu.shared), whose graphics use that same memory
+  const onCard = card ? Math.max(0, Math.min(room, need.vramMin) - CARD_FIXED_GB) : 0;
+  const share = onCard / Math.max(0.1, need.vramMin - CARD_FIXED_GB);
+  const ramLeft = (gb) => (hardware.gpu && hardware.gpu.shared ? gb : gb - onCard / 0.75); // the RAM figures allow for 75% of memory
+  if (share >= MOSTLY_ON_CARD && ramLeft(need.ram) <= hardware.ramGB) return 'mostly';
+  if (ramLeft(need.ram) <= hardware.ramGB) return 'ram';
+  if (ramLeft(need.ramMin) <= hardware.ramGB) return 'tight';
   return 'no';
 }
-function fitText(fit) {
-  return {
-    gpu: 'Fast on your graphics card',
-    ram: hardware && hardware.gpu ? 'Runs on this PC, partly on the processor (slower)' : 'Runs on this PC\'s processor (slower)',
-    tight: 'Runs, but tight on memory (shorter chat context)',
-    no: 'Too big for this PC'
-  }[fit] || '';
-}
-const FIT_SHORT = { gpu: 'fast on your GPU', ram: 'slower on this PC', tight: 'tight on memory', no: 'too big for this PC' };
+const runsFast = (fit) => fit === 'gpu' || fit === 'gpu8' || fit === 'mostly';
 
-// The best default for this computer: the strongest of these that runs fast on its
-// graphics card, else one that runs in its memory. All of them handle tools and Arabic.
+// ── How well a model runs here, as people see it ──────────────────────────────
+// One colour scale, best to worst, the same wherever a model is shown (setup list,
+// model list, details card) and explained in the guide (renderFitGuide). The two
+// "all on the card" fits are one level: the shorter context is a footnote.
+const FIT_LEVELS = [
+  { id: 'fast', fits: ['gpu', 'gpu8'], emoji: '🟢', name: 'Fast',
+    means: 'Runs fully on your graphics card. Replies start quickly and appear fast.' },
+  { id: 'good', fits: ['mostly'], emoji: '🟡', name: 'Good',
+    means: 'Most of it runs on your graphics card, the rest on the processor. A little slower, still comfortable for everyday use.' },
+  { id: 'slow', fits: ['ram'], emoji: '🟠', name: 'Slow',
+    means: 'Runs mostly on your processor. It works, but replies appear slowly, word by word.' },
+  { id: 'tight', fits: ['tight'], emoji: '🔴', name: 'Barely fits',
+    means: 'Only just fits in your computer\'s memory. Very slow, remembers less of a long chat, and other programs may slow down while it runs.' },
+  { id: 'no', fits: ['no'], emoji: '⛔', name: 'Too big',
+    means: 'Needs more memory than this computer has, so it won\'t run here.' }
+];
+const fitLevel = (fit) => FIT_LEVELS.find((l) => l.fits.includes(fit)) || null;
+
+/** The level's name and a short explanation of this model on this computer, e.g. "Fast — runs fully on your graphics card". */
+function fitText(fit, entry = null) {
+  const level = fitLevel(fit);
+  if (!level) return '';
+  const detail = {
+    gpu: 'runs fully on your graphics card',
+    gpu8: 'runs fully on your graphics card, remembering a little less of a long chat',
+    mostly: 'mostly on your graphics card, a little slower',
+    ram: !hardware || !hardware.gpu ? 'runs on your processor'
+      : entry && entry.experts ? 'mostly on your processor, but a "mixture of experts" model, so faster than its size suggests'
+        : 'mostly on your processor',
+    tight: 'only just fits in your computer\'s memory',
+    no: 'needs more memory than this computer has'
+  }[fit];
+  return gpuWords(`${level.name} — ${detail}`);
+}
+
+/** A Mac's GPU isn't a separate card: it uses the Mac's own memory (hardware.js appleSiliconGpu). */
+function gpuWords(text) {
+  return hardware && hardware.gpu && hardware.gpu.shared
+    ? text.replace(/your graphics card/g, 'your Mac\'s graphics').replace(/the graphics card/g, 'the Mac\'s graphics')
+    : text;
+}
+const FIT_SHORT = Object.fromEntries(FIT_LEVELS.flatMap((l) => l.fits.map((f) => [f, l.name])));
+
+/** A coloured dot for a level (CSS: .fit-dot.fit-fast …). */
+const fitDot = (fit) => { const l = fitLevel(fit); return l ? `<span class="fit-dot fit-${l.id}" aria-hidden="true"></span>` : ''; };
+
+/**
+ * "What do the colours mean?": every level in plain words, with how many models
+ * reach it on this computer, and what the computer has.
+ */
+function renderFitGuide(el) {
+  if (!el) return;
+  const counts = {};
+  if (hardware) for (const m of MODEL_CATALOG) { const l = fitLevel(modelFit(m)); if (l) counts[l.id] = (counts[l.id] || 0) + 1; }
+  const gpu = hardware && hardware.gpu;
+  const pc = !hardware ? 'Athar couldn\'t read this computer\'s memory, so the colours aren\'t shown.'
+    : gpu && gpu.shared ? `${escapeHtml(gpu.name)}, whose graphics use the Mac's ${gb(hardware.ramGB)} of memory (up to ${gb(gpu.vramGB)} of it).`
+      : `${gpu ? `${escapeHtml(gpu.name)} graphics card with ${gb(gpu.vramGB)} of its own memory` : 'No graphics card Ollama can use'}, and ${gb(hardware.ramGB)} of memory (RAM).`;
+  el.innerHTML =
+    '<p class="fit-guide-lead">The colour shows how well a model would run <strong>on this computer</strong>. ' +
+    gpuWords('It depends on the graphics card most: a model that fits in its memory runs many times faster than one that runs on the processor.</p>') +
+    '<ul class="fit-guide-list">' + FIT_LEVELS.map((l) =>
+      `<li><span class="fit-dot fit-${l.id}" aria-hidden="true"></span><span><strong>${l.name}</strong>` +
+      `${hardware ? ` <span class="fit-guide-count">${(counts[l.id] || 0).toLocaleString()} models</span>` : ''}<br>${gpuWords(l.means)}</span></li>`).join('') +
+    '</ul>' +
+    `<p class="fit-guide-note">Your computer: ${pc}</p>` +
+    '<p class="fit-guide-note">Bigger models usually give better answers but need more memory. <strong>Recommended</strong> is the strongest model ' +
+    'that is Fast or Good here. Models marked "mixture of experts" run faster than their size suggests, even when Slow.</p>';
+}
+
+// The best default for this computer: the strongest of these that runs fast — all or
+// most of it on its graphics card — else one that runs in its memory. All of them
+// handle tools and Arabic.
 const RECOMMENDED_ORDER = ['qwen3:14b', 'qwen2.5:7b', 'qwen3:4b', 'qwen2.5:3b', 'qwen3:1.7b', 'qwen3:0.6b'];
 function recommendedModel() {
   if (!hardware) return CHAT_MODEL;
   const fit = (name) => modelFit(catalogEntry(name));
-  return RECOMMENDED_ORDER.find((n) => fit(n) === 'gpu')
+  return RECOMMENDED_ORDER.find((n) => runsFast(fit(n)))
     || RECOMMENDED_ORDER.slice(1).find((n) => fit(n) === 'ram')
     || RECOMMENDED_ORDER[RECOMMENDED_ORDER.length - 1];
 }
@@ -201,13 +307,15 @@ function localRequirementRows(info) {
   const what = [info.params && `${escapeHtml(info.params)} parameters`, info.quant && escapeHtml(info.quant),
     info.experts && `mixture of experts, ${info.experts[0]} of ${info.experts[1]} active`].filter(Boolean).join(' · ');
   const fit = modelFit(info);
+  const need = requirementsFor(info); // with compact chat memory, if Ollama uses it
   const hw = hardware
     ? `${hardware.gpu ? `${escapeHtml(hardware.gpu.name)}, ${gb(hardware.gpu.vramGB)}` : 'no graphics card Ollama can use'} · ${gb(hardware.ramGB)} RAM`
     : '';
   return row('Download:', `${formatBytes(info.sizeBytes)}${what ? ` <span class="cap-dim">(${what})</span>` : ''}`) +
-    row('Graphics card:', `${gb(info.vram)} of graphics memory to run fully on it (fast)`) +
-    row('Without one:', `${gb(info.ram)} RAM <span class="cap-dim">(at least ${gb(info.ramMin)}, with a shorter chat context)</span>`) +
-    (fit ? row('This PC:', `${fitText(fit)}${hw ? ` <span class="cap-dim">— ${hw}</span>` : ''}`, ` cap-fit fit-${fit}`) : '');
+    row('Graphics card:', `a ${gb(need.vram)} card to run fully on it (fast)` +
+      (need.vramMin < need.vram ? ` <span class="cap-dim">(${gb(need.vramMin)} with a shorter chat context)</span>` : '')) +
+    row('Without one:', `${gb(need.ram)} RAM <span class="cap-dim">(at least ${gb(need.ramMin)}, with a shorter chat context)</span>`) +
+    (fit ? row('This PC:', `${fitDot(fit)}${escapeHtml(fitText(fit, info))}${hw ? ` <span class="cap-dim">— ${hw}</span>` : ''}`, ` cap-fit fit-${fitLevel(fit).id}`) : '');
 }
 
 function renderCapCard(modelName, containerEl) {
@@ -453,7 +561,7 @@ function showSetupPath() {
     if (!hardware) return;
     const info = getModelInfo(recommendedModel());
     document.getElementById('setupPathLocalCost').textContent =
-      `For this computer: ${info.label}, a ${formatBytes(info.sizeBytes)} download (${fitText(modelFit(info)).toLowerCase()}). Slower answers than the cloud.`;
+      `For this computer: ${info.label}, a ${formatBytes(info.sizeBytes)} download (${fitText(modelFit(info), info).toLowerCase()}). Slower answers than the cloud.`;
   });
 }
 
@@ -650,23 +758,19 @@ function startSetupInstall(modelName) {
   renderSetupSteps(steps);
 }
 
-// The setup list: every model, grouped by how it would run on this computer
-const SETUP_FIT_GROUPS = [
-  ['gpu', 'Fast on your graphics card'],
-  ['ram', 'Runs on this PC (slower)'],
-  ['tight', 'Tight on memory'],
-  ['no', 'Too big for this PC'],
-  [null, 'All models']
-];
-
+// The setup list: every model, grouped by the colour scale (best first). A native
+// <select> can't show coloured dots, so the groups carry the same colours as emoji.
 async function populateSetupModelSelect() {
   await loadHardware();
   const recommended = recommendedModel();
   const info = getModelInfo(recommended);
   setupDefaultBtn.textContent = `⬇ Install the recommended model: ${info.label} (${formatBytes(info.sizeBytes)})`;
   setupModelSelect.innerHTML = '';
-  for (const [fit, title] of SETUP_FIT_GROUPS) {
-    const models = MODEL_CATALOG.filter((m) => modelFit(m) === fit);
+  renderFitGuide(document.getElementById('setupFitGuideBody'));
+  const groups = hardware
+    ? FIT_LEVELS.map((l) => ({ title: `${l.emoji} ${l.name}`, models: MODEL_CATALOG.filter((m) => l.fits.includes(modelFit(m))) }))
+    : [{ title: 'All models', models: MODEL_CATALOG }];
+  for (const { title, models } of groups) {
     if (!models.length) continue;
     const group = document.createElement('optgroup');
     group.label = `${title} (${models.length})`;
@@ -879,10 +983,29 @@ function answerPermission(approved) {
     window.api.respondToolPermission(currentPermissionReqId, approved);
     currentPermissionReqId = null;
   }
-  // Tools can run in parallel, so several requests may be waiting: show the next one.
+  showNextPermissionRequest();
+}
+
+// Tools can run in parallel, so several requests may be waiting: show the next one.
+function showNextPermissionRequest() {
   const next = permissionQueue.shift();
   if (next) showPermissionRequest(next);
   else permissionModal.classList.add('hidden');
+}
+
+/** Stop was pressed (or the request timed out): the question is gone, answered "no" by the app. */
+function cancelPermissionRequest({ requestId }) {
+  if (requestId === currentPermissionReqId) {
+    currentPermissionReqId = null;
+    showNextPermissionRequest();
+    return;
+  }
+  const i = permissionQueue.findIndex((r) => r.requestId === requestId);
+  if (i < 0) return;
+  permissionQueue.splice(i, 1);
+  const waiting = permissionQueue.length;
+  permSub.textContent = permSub.textContent.replace(/ \(\d+ more requests? waiting\)$/, '') +
+    (waiting ? ` (${waiting} more request${waiting > 1 ? 's' : ''} waiting)` : '');
 }
 
 function setupPermissionModal() {
@@ -896,6 +1019,8 @@ function setupPermissionModal() {
     }
     showPermissionRequest(data);
   });
+
+  window.api.onToolPermissionCancel(cancelPermissionRequest);
 
   permDenyBtn.addEventListener('click', () => answerPermission(false));
   permApproveBtn.addEventListener('click', () => answerPermission(true));
@@ -1062,14 +1187,16 @@ async function loadModelSelector() {
       .filter((m) => !catalogEntry(m.name))
       .map((m) => ({ name: m.name, label: m.name.replace(/:latest$/, ''), sizeBytes: m.size || 0, _extra: true }));
 
-    // Installed models smallest first; models to download: the recommended one, then the most
-    // used families first (each family's sizes together, smallest first)
+    // Installed models smallest first; models to download: the recommended one, then by colour
+    // (Fast, Good, Slow…), then the most used families first (each family's sizes together, smallest first)
+    const rank = new Map(MODEL_CATALOG.map((m) => { const l = fitLevel(modelFit(m)); return [m.name, l ? FIT_LEVELS.indexOf(l) : FIT_LEVELS.length]; }));
     const allEntries = [...MODEL_CATALOG, ...extras].sort((a, b) => {
       const ia = Boolean(a._extra || findInstalled(a));
       const ib = Boolean(b._extra || findInstalled(b));
       if (ia || ib) return ia && ib ? a.sizeBytes - b.sizeBytes : ia ? -1 : 1;
       if ((a.name === recommended) !== (b.name === recommended)) return a.name === recommended ? -1 : 1;
-      return (b.popularity || 0) - (a.popularity || 0) || a.family.localeCompare(b.family) || a.sizeBytes - b.sizeBytes;
+      return (rank.get(a.name) - rank.get(b.name)) ||
+        (b.popularity || 0) - (a.popularity || 0) || a.family.localeCompare(b.family) || a.sizeBytes - b.sizeBytes;
     });
 
     modelSelect.innerHTML = '';
@@ -1103,8 +1230,8 @@ async function loadModelSelector() {
       const sizeStr = inst ? formatBytes(inst.size) : `${formatBytes(entry.sizeBytes)} download`;
       const noTools = caps ? !caps.includes('tools') : entry.tools === false;
       const vision = caps ? caps.includes('vision') : entry.vision;
-      opt.dataset.meta = [fit && !inst ? FIT_SHORT[fit] : null, sizeStr,
-        entry.vram !== undefined && !inst ? `GPU ${gb(entry.vram)} or RAM ${gb(entry.ram)}` : null,
+      // The colour level in words; the exact memory figures are in the details card
+      opt.dataset.meta = [fit ? FIT_SHORT[fit] : null, sizeStr,
         vision ? 'sees images' : null, entry.thinking ? 'reasoning' : null, noTools ? 'no tools' : null].filter(Boolean).join(' · ');
       if (entry.name === recommended) opt.dataset.badge = 'Recommended';
       opt.textContent = inst
@@ -1224,7 +1351,7 @@ function renderModelPickerList() {
     for (const opt of shown) {
       const selected = opt.value === modelSelect.value;
       html.push(`<button type="button" class="mp-item${selected ? ' selected' : ''}" role="option" aria-selected="${selected}" data-value="${escapeHtml(opt.value)}">` +
-        `<span class="mp-item-text"><span class="mp-item-name">${escapeHtml(opt.dataset.label || opt.textContent.trim())}</span>` +
+        `<span class="mp-item-text"><span class="mp-item-name">${opt.dataset.fit ? fitDot(opt.dataset.fit) : ''}${escapeHtml(opt.dataset.label || opt.textContent.trim())}</span>` +
         `<span class="mp-item-meta">${escapeHtml(opt.dataset.meta || '')}</span></span>` +
         `${opt.dataset.badge ? `<span class="mp-item-badge">${escapeHtml(opt.dataset.badge)}</span>` : ''}` +
         `${selected ? CHECK_SVG : category === 'download' ? DOWNLOAD_SVG : ''}</button>`);
@@ -1254,6 +1381,10 @@ function openModelPicker() {
   modelPickerSearch.value = '';
   modelPickerPanel.classList.remove('hidden');
   modelPickerBtn.setAttribute('aria-expanded', 'true');
+  // The colour guide: only where the list shows colours (the computer's memory is known)
+  const guide = document.getElementById('modelPickerFitGuide');
+  guide.classList.toggle('hidden', !hardware);
+  if (hardware) renderFitGuide(document.getElementById('modelPickerFitGuideBody'));
   renderModelPickerList();
   const sel = modelPickerList.querySelector('.mp-item.selected');
   if (sel) sel.scrollIntoView({ block: 'nearest' });
@@ -1407,7 +1538,7 @@ function updateCapabilityUI() {
       'web search is automatic only (it can\'t open links), attached files are read as excerpts, ' +
       'the project folder is off.</span> ' +
       '<button type="button" class="model-limits-link">Change model</button>';
-    modelLimits.title = 'This model does not support tool calling. It still gets your memories, your profile ' +
+    modelLimits.title = 'This model does not support tool calling. It still gets your memories ' +
       'and automatic web research for up-to-date questions. For full features, choose a model marked with tool support.';
     modelLimits.querySelector('.model-limits-link').addEventListener('click', openSettingsModal);
     modelLimits.classList.remove('hidden');
@@ -2512,7 +2643,6 @@ function showMemoryView({ refresh = true } = {}) {
 function showMemoryList() {
   closeFilePanel();
   memoryThreadPane.classList.add('hidden');
-  memoryProfilePane.classList.add('hidden');
   memoryListPane.classList.remove('hidden');
 }
 
@@ -2777,7 +2907,6 @@ async function openMemoryThread(threadId, msgStart = null, msgEnd = null) {
   memoryCurrentThread = thread;
 
   memoryListPane.classList.add('hidden');
-  memoryProfilePane.classList.add('hidden');
   memoryThreadPane.classList.remove('hidden');
   memoryThreadTitle.textContent = thread.title;
   const date = thread.createTime ? new Date(thread.createTime * 1000).toLocaleDateString() : 'unknown date';
@@ -3359,131 +3488,6 @@ memoryLoadMore.addEventListener('click', () => loadMoreMemoryList());
 document.getElementById('navMemoryBtn').addEventListener('click', () => showMemoryView());
 document.getElementById('emptyMemoryBtn').addEventListener('click', () => showMemoryView());
 
-// ── Memory profile ────────────────────────────────────────────────────────────
-const memoryProfilePane     = document.getElementById('memoryProfilePane');
-const profileMeta           = document.getElementById('profileMeta');
-const profileEnabled        = document.getElementById('profileEnabled');
-const profileScope          = document.getElementById('profileScope');
-const profileGenerateBtn    = document.getElementById('profileGenerateBtn');
-const profileCancelBtn      = document.getElementById('profileCancelBtn');
-const profileProgress       = document.getElementById('profileProgress');
-const profileProgressFill   = document.getElementById('profileProgressFill');
-const profileProgressText   = document.getElementById('profileProgressText');
-const profileError          = document.getElementById('profileError');
-const profileEditor         = document.getElementById('profileEditor');
-const profileSaveBtn        = document.getElementById('profileSaveBtn');
-
-let currentProfile = null;
-
-async function openProfilePane() {
-  if (memoryView.classList.contains('hidden')) showMemoryView({ refresh: false });
-  memoryListPane.classList.add('hidden');
-  memoryThreadPane.classList.add('hidden');
-  memoryProfilePane.classList.remove('hidden');
-  const res = await window.api.profileGet();
-  if (res.success) renderProfile(res);
-  setProfileBusy(Boolean(res.running));
-}
-
-function renderProfile(profile) {
-  currentProfile = profile;
-  profileEditor.value = profile.markdown || '';
-  profileEnabled.checked = Boolean(profile.enabled);
-  profileEnabled.disabled = !profile.markdown;
-  profileSaveBtn.disabled = true;
-  const bits = [];
-  if (profile.generatedAt) bits.push(`Built ${new Date(profile.generatedAt).toLocaleDateString()} from ${profile.conversationsUsed} conversations`);
-  if (profile.edited) bits.push('edited by you');
-  if (!profile.markdown) bits.push('Not built yet');
-  profileMeta.textContent = bits.join(' · ');
-  profileGenerateBtn.textContent = profile.generatedAt ? 'Rebuild profile' : 'Build my profile';
-  for (const id of ['profileCopyBtn', 'profileCopyAboutBtn', 'profileCopyHowBtn', 'profileExportBtn']) {
-    document.getElementById(id).disabled = !profile.markdown;
-  }
-  document.getElementById('profileCopyHowBtn').disabled = !(profile.chatgpt && profile.chatgpt.howToRespond);
-}
-
-function setProfileBusy(busy) {
-  profileGenerateBtn.disabled = busy;
-  profileScope.disabled = busy;
-  profileCancelBtn.classList.toggle('hidden', !busy);
-  profileProgress.classList.toggle('hidden', !busy);
-  profileEditor.readOnly = busy;
-}
-
-window.api.onProfileProgress(({ done, total }) => {
-  profileProgressFill.style.width = `${Math.round((done / Math.max(1, total)) * 100)}%`;
-  profileProgressText.textContent = done >= total
-    ? 'Putting your profile together…'
-    : `Reading your conversations… part ${done + 1} of ${total}`;
-});
-
-profileGenerateBtn.addEventListener('click', async () => {
-  if (currentProfile && currentProfile.edited &&
-      !confirm('Rebuilding replaces the profile, including your edits. Continue?')) return;
-  if (isCloudModel(activeModel) && !confirm(`Building your profile with ${modelDisplayName(activeModel)} sends your messages from up to ${profileScope.value} past conversations to ${CLOUD_PROVIDERS[cloudProviderOf(activeModel)].company}.\n\n` +
-    `To keep them on this computer, choose a local model in Settings first. Continue with ${CLOUD_PROVIDERS[cloudProviderOf(activeModel)].name}?`)) return;
-  profileError.classList.add('hidden');
-  profileProgressFill.style.width = '0%';
-  profileProgressText.textContent = 'Starting…';
-  setProfileBusy(true);
-  const res = await window.api.profileGenerate({ maxConversations: Number(profileScope.value), modelName: activeModel });
-  setProfileBusy(false);
-  if (res.success) {
-    renderProfile(res);
-  } else if (!res.cancelled) {
-    profileError.textContent = `Could not build the profile: ${res.error}`;
-    profileError.classList.remove('hidden');
-  }
-});
-
-profileCancelBtn.addEventListener('click', () => window.api.profileCancel());
-
-profileEditor.addEventListener('input', () => {
-  profileSaveBtn.disabled = profileEditor.value === ((currentProfile && currentProfile.markdown) || '');
-});
-
-profileSaveBtn.addEventListener('click', async () => {
-  const res = await window.api.profileSave({ markdown: profileEditor.value });
-  if (res.success) renderProfile(res);
-});
-
-profileEnabled.addEventListener('change', async () => {
-  const res = await window.api.profileSave({ enabled: profileEnabled.checked });
-  if (res.success) renderProfile(res);
-});
-
-async function copyWithFeedback(button, text) {
-  const label = button.textContent;
-  try {
-    await navigator.clipboard.writeText(text);
-    button.textContent = `✓ Copied (${text.length.toLocaleString()} chars)`;
-  } catch {
-    button.textContent = 'Copy failed';
-  }
-  setTimeout(() => { button.textContent = label; }, 1800);
-}
-
-document.getElementById('profileCopyBtn').addEventListener('click', (e) => copyWithFeedback(e.currentTarget, profileEditor.value));
-document.getElementById('profileCopyAboutBtn').addEventListener('click', (e) =>
-  copyWithFeedback(e.currentTarget, (currentProfile && currentProfile.chatgpt && currentProfile.chatgpt.aboutYou) || ''));
-document.getElementById('profileCopyHowBtn').addEventListener('click', (e) =>
-  copyWithFeedback(e.currentTarget, (currentProfile && currentProfile.chatgpt && currentProfile.chatgpt.howToRespond) || ''));
-document.getElementById('profileExportBtn').addEventListener('click', () => {
-  const blob = new Blob([`# My memory profile\n\n${profileEditor.value}\n`], { type: 'text/markdown' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'memory-profile.md';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-});
-document.getElementById('openProfileBtn').addEventListener('click', openProfilePane);
-document.getElementById('profileBackBtn').addEventListener('click', () => {
-  showMemoryList();
-  renderMemorySummary();
-  if (!memoryResults.children.length) refreshMemoryResults();
-});
-
 // ── Your memory in Claude (Athar as an MCP server) ──────────────────────────
 const mcpAppsEl = document.getElementById('mcpApps');
 
@@ -3548,7 +3552,66 @@ async function loadMcpApps(el = mcpAppsEl) {
 function openSettingsModal() {
   if (settingsModal) settingsModal.classList.remove('hidden');
   loadMcpApps();
+  loadCompactMemory();
 }
+
+// ── Compact chat memory (Ollama's 8-bit context cache, main/ollama/ollama-config.js) ──
+const compactMemorySection = document.getElementById('compactMemorySection');
+const compactMemoryState = document.getElementById('compactMemoryState');
+const compactMemoryBtn = document.getElementById('compactMemoryBtn');
+const compactMemoryNote = document.getElementById('compactMemoryNote');
+let compactMemory = null; // { current, saved, compact, canChange }
+
+async function loadCompactMemory() {
+  const st = await window.api.ollamaMemoryStatus().catch(() => null);
+  if (!st || !st.success || !st.canChange) { compactMemorySection.classList.add('hidden'); return; }
+  compactMemorySection.classList.remove('hidden');
+  renderCompactMemory(st);
+}
+
+function renderCompactMemory(st, note = '') {
+  compactMemory = st;
+  const savedOn = st.saved === 'q8_0';
+  // [dot, what it is now, button, turn on?]. "current" comes from Ollama's log: null when
+  // Ollama isn't running or its log can't be read (e.g. it runs as a Windows service).
+  const [dot, text, action, turnOn] =
+    st.compact ? ['fit-fast', 'On', 'Turn off', false]
+      : !st.running ? (savedOn
+        ? ['fit-good', 'Saved: applies when Ollama starts (it isn\'t running right now)', 'Turn off', false]
+        : ['fit-no', 'Off (Ollama isn\'t running right now)', 'Turn on', true])
+        : st.current === null ? ['fit-good', 'Can\'t tell whether it\'s on: Athar can\'t read Ollama\'s log', savedOn ? 'Restart Ollama to apply' : 'Turn on', true]
+          : savedOn ? ['fit-good', 'Saved, but Ollama is still running without it', 'Restart Ollama to apply', true]
+            : ['fit-no', 'Off', 'Turn on', true];
+  compactMemory.turnOn = turnOn;
+  compactMemoryState.innerHTML = `<span class="fit-dot ${dot}" aria-hidden="true"></span>${escapeHtml(text)}`;
+  compactMemoryBtn.textContent = action;
+  compactMemoryBtn.disabled = false;
+  compactMemoryNote.textContent = note;
+  compactMemoryNote.classList.toggle('hidden', !note);
+}
+
+compactMemoryBtn.addEventListener('click', async () => {
+  const turnOn = Boolean(compactMemory && compactMemory.turnOn);
+  // Restarting stops whatever Ollama is doing, possibly for another app: ask when it has a model loaded
+  const fresh = await window.api.ollamaMemoryStatus().catch(() => null);
+  const loaded = (fresh && fresh.loaded) || [];
+  if (loaded.length && !confirm(`To apply this, Athar restarts Ollama. It has ${loaded.join(', ')} loaded: ` +
+    'if another app is using Ollama right now, what it is doing will stop. Ollama starts again with its saved settings.\n\nRestart Ollama now?')) return;
+  compactMemoryBtn.disabled = true;
+  compactMemoryBtn.textContent = 'Restarting Ollama…';
+  const res = await window.api.ollamaSetCompact(turnOn);
+  if (!res.success) {
+    renderCompactMemory(res.current !== undefined ? res : (compactMemory || {}), res.error);
+    return;
+  }
+  // The colours and requirements follow the new memory use
+  if (hardware) hardware.kvCache = res.current || 'f16';
+  renderCompactMemory(res, res.compact
+    ? 'Ollama restarted with compact chat memory. The model list now shows what fits with it.'
+    : 'Ollama restarted with its normal chat memory.');
+  await loadModelSelector();
+  refreshModelAction();
+});
 
 function closeSettingsModal() {
   if (settingsModal) settingsModal.classList.add('hidden');

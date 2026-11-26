@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Makarious Robert
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Model profiles: helper level, context size per model and computer, thinking models.
+const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 const { test, done, ROOT } = require('./helpers');
@@ -86,6 +87,49 @@ test('streaming: reasoning is held back even when tags are split across chunks',
   assert.strictEqual(r.discarded, 1);
   r = run(['Answer <', 'think>hidden</think> more']);
   assert.strictEqual(r.text, 'Answer more');
+});
+
+test('with a graphics card the model fits on, its memory decides the context size', () => {
+  // qwen2.5:3b-like: 36 layers, 2 KV heads → ~36 KB per token
+  const kv3b = 2 * 36 * 2 * 128 * 2;
+  assert.strictEqual(mp.chooseNumCtx({ sizeBytes: 1.9 * GB, kvPerToken: kv3b, maxContext: 32768, totalMemory: 16 * GB, vramBytes: 6 * GB, override: '' }), 16384,
+    '3B on a 6 GB card: room for 16K');
+  // Gemma-3-12B-like (8.1 GB, a large ~390 KB per token) on a 16 GB card with 32 GB RAM:
+  // RAM alone allowed 16K (6.4 GB of cache), which spilled past the card
+  const kv12 = 2 * 48 * 8 * 256 * 2;
+  assert.strictEqual(mp.chooseNumCtx({ sizeBytes: 8.1 * GB, kvPerToken: kv12, maxContext: 131072, totalMemory: 32 * GB, override: '' }), 16384, 'no card known: as before');
+  const onCard = mp.chooseNumCtx({ sizeBytes: 8.1 * GB, kvPerToken: kv12, maxContext: 131072, totalMemory: 32 * GB, vramBytes: 16 * GB, override: '' });
+  assert.strictEqual(onCard, 8192, '12B on a 16 GB card: 8K stays on the card');
+  // Never below 8K just for the card: 14B (9 GB) on a 12 GB card can't fit 8K, so RAM decides
+  const kv14 = mp.kvBytesPerToken(mp.architecture(qwen14b), 14.8);
+  assert.strictEqual(mp.chooseNumCtx({ sizeBytes: 9 * GB, kvPerToken: kv14, maxContext: 32768, totalMemory: 32 * GB, vramBytes: 12 * GB, override: '' }), 16384);
+  // A model too big for the card runs partly on the CPU anyway: RAM decides, as before
+  const kv7 = mp.kvBytesPerToken(mp.architecture(qwen7b), 7.6);
+  assert.strictEqual(mp.chooseNumCtx({ sizeBytes: 4.7 * GB, kvPerToken: kv7, maxContext: 32768, totalMemory: 16 * GB, vramBytes: 6 * GB, override: '' }), 16384,
+    '7B on a 6 GB card (doesn\'t fit): unchanged');
+  // On the card the cache is in the card's memory: little RAM doesn't shrink it
+  assert.strictEqual(mp.chooseNumCtx({ sizeBytes: 1.9 * GB, kvPerToken: kv3b, maxContext: 32768, totalMemory: 4 * GB, vramBytes: 24 * GB, override: '' }), 16384);
+  // 14B in 16 GB RAM got less than 16K (test above); on a 16 GB card it all fits
+  const p = mp.buildProfile(qwen14b, 9 * GB, { totalMemory: 16 * GB, vramBytes: 16 * GB, override: '', assistOverride: '' });
+  assert.strictEqual(p.numCtx, 16384, 'buildProfile passes the card\'s memory on');
+});
+
+
+test('compact chat memory (8-bit cache): read from Ollama\'s log, halves the cache, more fits', () => {
+  const cfg = require(path.join(ROOT, 'src/main/ollama/ollama-config'));
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'athar-ollama-log-'));
+  const log = (env) => { const f = path.join(dir, `${Math.random()}.log`); fs.writeFileSync(f, `time=x level=INFO source=routes.go:2484 msg="server config" env="map[OLLAMA_HOST:http://127.0.0.1:11434 ${env} OLLAMA_LLM_LIBRARY: OLLAMA_ORIGINS:[http://localhost]]"\nmore lines\n`); return f; };
+  assert.strictEqual(cfg.currentCacheType(log('OLLAMA_KV_CACHE_TYPE:')), 'f16', 'not set: full size');
+  assert.strictEqual(cfg.currentCacheType(log('OLLAMA_KV_CACHE_TYPE:q8_0')), 'q8_0');
+  assert.strictEqual(cfg.currentCacheType(path.join(dir, 'missing.log')), null, 'no log: unknown');
+
+  // Context sizing: qwen3:4b-like on a 6 GB card gets 8K with the full cache, 16K with the compact one
+  const kv4 = mp.kvBytesPerToken({ layers: 36, kvHeads: 8, keyLength: 128 }, 4);
+  const kv4c = mp.kvBytesPerToken({ layers: 36, kvHeads: 8, keyLength: 128 }, 4, 'q8_0');
+  assert(Math.abs(kv4c / kv4 - 34 / 64) < 1e-9, '8-bit cache: 34 bytes per 32 values');
+  const ctx = (kv) => mp.chooseNumCtx({ sizeBytes: 2.33 * GB, kvPerToken: kv, maxContext: 40960, totalMemory: 16 * GB, vramBytes: 6 * GB, override: '' });
+  assert.strictEqual(ctx(kv4), 8192);
+  assert.strictEqual(ctx(kv4c), 16384);
 });
 
 done();

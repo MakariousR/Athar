@@ -22,7 +22,7 @@
 const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
-const { atomicWrite } = require('../utils/fs-utils');
+const { writeJsonStore, readJsonStore } = require('../utils/fs-utils');
 const { normalizeArabicText } = require('../utils/text-normalizer');
 const { chunkThread, embeddingText, chunkKey } = require('./chunker');
 const { Bm25Index, tokenize } = require('./bm25');
@@ -30,6 +30,9 @@ const { VectorStore, quantize, cosineInt8 } = require('./vector-store');
 const { parseMemoryQuery } = require('./query-parser');
 
 const EMBED_BATCH = 32;
+// From this many passages to index, moving the search model to the graphics card
+// pays off (measured: a one-time ~15 s of moving models vs ~13 s saved per batch)
+const BULK_MIN = 64;
 const SAVE_EVERY_MS = 20000;
 
 // Relevance gate. bge-m3 cosine for passages: unrelated text sits around
@@ -142,12 +145,14 @@ class MemoryIndex extends EventEmitter {
   /**
    * @param {object} opts
    * @param {string} opts.dir               storage directory
-   * @param {(texts: string[]) => Promise<number[][]>} opts.embedTexts
+   * @param {(texts: string[], opts?: { query?: boolean, bulk?: boolean }) => Promise<number[][]>} opts.embedTexts
+   *        { query: true } for a search query, { bulk: true } for a big indexing backlog
    * @param {string} opts.embedModel        used in cache keys; changing it re-embeds
    */
-  constructor({ dir, embedTexts, embedModel }) {
+  constructor({ dir, embedTexts, embedModel, readOnly = false }) {
     super();
     this.dir = dir;
+    this.readOnly = readOnly; // another process reading the window's files (MCP): never renames or saves them
     this.embedTexts = embedTexts;
     this.embedModel = embedModel;
 
@@ -171,24 +176,25 @@ class MemoryIndex extends EventEmitter {
   load() {
     if (this.loaded) return;
     fs.mkdirSync(this.dir, { recursive: true });
-    try {
-      const data = JSON.parse(fs.readFileSync(this.threadsPath, 'utf8'));
+    // No imports yet → undefined. A damaged file is set aside and the previous save
+    // is used — never read as "nothing imported", which the next save would make true
+    const data = readJsonStore(this.threadsPath, { readOnly: this.readOnly });
+    if (data) {
       for (const t of data.threads || []) this.imported.set(t.id, t);
       this.sources = data.sources || {};
-    } catch {
-      // no imports yet
     }
     this.vectors.load();
     this.rebuild('imported');
     this.loaded = true;
   }
 
-  saveThreads() {
-    atomicWrite(this.threadsPath, JSON.stringify({
+  /** { forget: true } when the save deletes something, so the backup doesn't keep it (fs-utils.js). */
+  saveThreads({ forget = false } = {}) {
+    writeJsonStore(this.threadsPath, JSON.stringify({
       version: 1,
       sources: this.sources,
       threads: [...this.imported.values()]
-    }));
+    }), { forget });
   }
 
   saveVectors() {
@@ -252,7 +258,7 @@ class MemoryIndex extends EventEmitter {
       if (t.source === source) { this.imported.delete(id); removed++; }
     }
     delete this.sources[source];
-    this.saveThreads();
+    this.saveThreads({ forget: true });
     this.rebuild('imported');
     this.saveVectors();
     this.emitProgress();
@@ -272,7 +278,7 @@ class MemoryIndex extends EventEmitter {
     for (const src of Object.keys(this.sources)) {
       if (![...this.imported.values()].some((t) => t.source === src)) delete this.sources[src];
     }
-    this.saveThreads();
+    this.saveThreads({ forget: true });
     this.rebuild('imported');
     this.saveVectors();
     this.emitProgress();
@@ -285,7 +291,7 @@ class MemoryIndex extends EventEmitter {
     const removed = this.imported.size;
     this.imported.clear();
     this.sources = {};
-    this.saveThreads();
+    this.saveThreads({ forget: true });
     this.rebuild('imported');
     this.saveVectors();
     this.emitProgress();
@@ -330,8 +336,8 @@ class MemoryIndex extends EventEmitter {
     return pending.sort((a, b) => (b.time || 0) - (a.time || 0));
   }
 
-  // Counted, so overlapping jobs (a chat answer while the profile is being
-  // built) keep indexing paused until the LAST of them finishes.
+  // Counted, so overlapping jobs (answers in two chats at once) keep
+  // indexing paused until the LAST of them finishes.
   pause() {
     this.pauseCount = (this.pauseCount || 0) + 1;
     this.paused = true;
@@ -362,12 +368,15 @@ class MemoryIndex extends EventEmitter {
     // message); the next pass picks them up. Each pass sorts once.
     let pending = this.pendingChunks();
     outer: while (pending.length > 0) {
+      // A big backlog (an import) asks for the graphics card, all of it; a few
+      // passages (after a chat answer) don't, so they never push the chat model off it
+      const bulk = pending.length >= BULK_MIN;
       for (let i = 0; i < pending.length; i += EMBED_BATCH) {
         if (this.paused) break outer;
         const batch = pending.slice(i, i + EMBED_BATCH).filter((c) => !this.vectors.has(c.key));
         if (batch.length === 0) continue;
         try {
-          const embeddings = await this.embedTexts(batch.map((c) => c.embedText));
+          const embeddings = await this.embedTexts(batch.map((c) => c.embedText), bulk ? { bulk: true } : undefined);
           batch.forEach((c, j) => this.vectors.set(c.key, embeddings[j]));
           this.embedError = null;
         } catch (err) {
@@ -429,7 +438,7 @@ class MemoryIndex extends EventEmitter {
     if (focus) {
       let focusVec = null;
       if (this.vectors.size > 0 && tokenize(searchText).length > 0) {
-        try { focusVec = quantize((await this.embedTexts([normalizeArabicText(searchText)]))[0]); } catch { focusVec = null; }
+        try { focusVec = quantize((await this.embedTexts([normalizeArabicText(searchText)], { query: true }))[0]); } catch { focusVec = null; }
       }
       const { passages, partial } = this.focusPassages(focus, focusVec);
       if (passages.length) {
@@ -461,7 +470,7 @@ class MemoryIndex extends EventEmitter {
 
     let queryVec = null;
     if (this.vectors.size > 0) {
-      try { queryVec = quantize((await this.embedTexts([normalizeArabicText(searchText)]))[0]); } catch { queryVec = null; }
+      try { queryVec = quantize((await this.embedTexts([normalizeArabicText(searchText)], { query: true }))[0]); } catch { queryVec = null; }
     }
 
     const run = (useSources, useDate) => this.rank(searchText, queryVec, {
@@ -531,7 +540,7 @@ class MemoryIndex extends EventEmitter {
 
     let queryVec = null;
     if (this.vectors.size > 0) {
-      try { queryVec = quantize((await this.embedTexts([normalizeArabicText(topicText)]))[0]); } catch { queryVec = null; }
+      try { queryVec = quantize((await this.embedTexts([normalizeArabicText(topicText)], { query: true }))[0]); } catch { queryVec = null; }
     }
     const passages = this.rank(topicText, queryVec, {
       exclude, sources, dateRange, softRange: null, limit: LIST_TOPIC_MAX, maxPerThread: 1

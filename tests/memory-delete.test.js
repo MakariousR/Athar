@@ -65,4 +65,32 @@ test('deleting the last conversation of a source removes that source from the su
   assert(!('gemini' in mem.stats().sources));
 });
 
+
+test('a damaged threads.json is set aside and the previous save is used: imported history is never wiped', async () => {
+  const quiet = console.warn; console.warn = () => {};
+  try {
+    const { mem, dir } = await makeIndex();
+    const before = ids(mem);
+    mem.importThreads([{ id: 'extra-1', title: 'Extra', source: 'chatgpt', messages: [{ role: 'user', text: 'one more' }, { role: 'assistant', text: 'ok' }] }], 'chatgpt');
+    fs.writeFileSync(path.join(dir, 'threads.json'), '{"version":1,"threads":[{"id":"cut'); // half-written
+
+    const again = reopen(dir);
+    assert.deepStrictEqual(ids(again), before, 'recovered from the save before the last one');
+    assert(fs.readdirSync(dir).some((n) => n.startsWith('threads.json.corrupt-')), 'the damaged file is kept');
+    again.importThreads([{ id: 'extra-2', title: 'Extra 2', source: 'chatgpt', messages: [{ role: 'user', text: 'two' }, { role: 'assistant', text: 'ok' }] }], 'chatgpt');
+    assert.strictEqual(reopen(dir).allThreads().length, before.length + 1, 'the next save keeps the recovered history');
+  } finally { console.warn = quiet; }
+});
+
+test('deleted conversations do not live on in the backup', async () => {
+  const { mem, dir } = await makeIndex();
+  const backup = () => fs.readFileSync(path.join(dir, 'threads.json.bak'), 'utf8');
+  mem.deleteThreads(['gpt-docker']);
+  assert(!backup().includes('gpt-docker'), 'deleted conversation not in the backup');
+  mem.deleteSource('claude');
+  assert(!/"source":"claude"/.test(backup()), 'deleted source not in the backup');
+  mem.clearImported();
+  assert.strictEqual(JSON.parse(backup()).threads.length, 0, 'clear all: the backup is empty too');
+});
+
 done();

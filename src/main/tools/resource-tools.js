@@ -23,6 +23,7 @@ let embedderId = 'default';   // cache key: changes if the embedding model chang
 const CHUNK_CHARS = 600;
 const MAX_SEMANTIC_CHUNKS = 2500;  // ~1.5M characters; beyond this, keyword search only
 const EMBED_BATCH = 32;
+const BULK_MIN = 64; // from this many passages, indexing asks for the graphics card
 const MAX_SEARCH_HITS = 6;
 const DEFAULT_LINE_WINDOW = 200;
 
@@ -403,9 +404,11 @@ function cosine(a, b) {
 async function embedMany(texts, onProgress = () => {}) {
   const out = [];
   if (batchEmbedder) {
+    // A big file asks for the graphics card (see BULK_MIN in memory-index.js)
+    const bulk = texts.length >= BULK_MIN;
     for (let i = 0; i < texts.length; i += EMBED_BATCH) {
       onProgress(i, texts.length);
-      out.push(...await batchEmbedder(texts.slice(i, i + EMBED_BATCH)));
+      out.push(...await batchEmbedder(texts.slice(i, i + EMBED_BATCH), bulk ? { bulk: true } : undefined));
     }
     return out;
   }

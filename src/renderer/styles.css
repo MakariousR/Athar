@@ -711,9 +711,36 @@ body {
 .cap-row > span:first-child { white-space: nowrap; }
 .cap-val { color: var(--text); font-weight: 500; text-align: right; }
 .cap-dim { color: var(--muted); font-weight: 400; }
-.cap-fit.fit-gpu .cap-val { color: var(--success); }
-.cap-fit.fit-ram .cap-val, .cap-fit.fit-tight .cap-val { color: #f5b544; }
-.cap-fit.fit-no .cap-val { color: var(--danger); }
+/* ── How well a model runs here: one colour scale (chat.js FIT_LEVELS) ── */
+:root { --fit-fast: #10b981; --fit-good: #eab308; --fit-slow: #f97316; --fit-tight: #ef4444; }
+.fit-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
+.fit-dot.fit-fast { background: var(--fit-fast); }
+.fit-dot.fit-good { background: var(--fit-good); }
+.fit-dot.fit-slow { background: var(--fit-slow); }
+.fit-dot.fit-tight { background: var(--fit-tight); }
+/* Too big: a hollow ring with a bar, like ⛔ in the setup list */
+.fit-dot.fit-no { box-sizing: border-box; border: 2px solid var(--fit-tight); background: linear-gradient(var(--fit-tight), var(--fit-tight)) center / 100% 2px no-repeat; }
+.cap-fit.fit-fast .cap-val { color: var(--fit-fast); }
+.cap-fit.fit-good .cap-val { color: var(--fit-good); }
+.cap-fit.fit-slow .cap-val { color: var(--fit-slow); }
+.cap-fit.fit-tight .cap-val, .cap-fit.fit-no .cap-val { color: var(--fit-tight); }
+
+/* "What do the colours mean?" */
+.fit-guide { font-size: 12.5px; color: var(--muted); }
+.fit-guide > summary { cursor: pointer; list-style: none; padding: 6px 2px; color: var(--accent); user-select: none; }
+.fit-guide > summary::-webkit-details-marker { display: none; }
+.fit-guide > summary .fit-dot { width: 7px; height: 7px; margin-right: 2px; }
+.fit-guide > summary:hover { text-decoration: underline; }
+.fit-guide-body { padding: 4px 2px 8px; line-height: 1.5; }
+.fit-guide-lead { margin: 0 0 8px; color: var(--text); }
+.fit-guide-list { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+.fit-guide-list li { display: flex; align-items: flex-start; gap: 2px; }
+.fit-guide-list li .fit-dot { margin-top: 5px; }
+.fit-guide-list strong { color: var(--text); }
+.fit-guide-count { font-size: 11px; color: var(--muted); margin-left: 4px; }
+.fit-guide-note { margin: 6px 0 0; font-size: 12px; }
+.fit-guide-picker { flex: none; padding: 0 12px; border-bottom: 1px solid var(--border); }
+.fit-guide-picker .fit-guide-body { max-height: 220px; overflow-y: auto; }
 .cap-desc { color: var(--muted); line-height: 1.4; margin-top: 2px; }
 
 /* Setup choices overlay */
@@ -1739,29 +1766,6 @@ body {
 .memory-thread-messages { max-width: none; }
 .message.memory-highlight { box-shadow: 0 0 0 2px var(--accent), 0 0 18px var(--accent-glow); }
 
-/* ── MEMORY PROFILE ── */
-.memory-profile-btn { padding: 8px 14px; font-size: 13px; white-space: nowrap; }
-.profile-toggle { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer; white-space: nowrap; }
-.profile-toggle input { accent-color: var(--accent); width: 16px; height: 16px; }
-.profile-body { flex: 1; overflow-y: auto; padding: 14px 2px 16px; display: flex; flex-direction: column; gap: 12px; }
-.profile-intro { font-size: 13px; line-height: 1.6; color: #c4cbd9; }
-.profile-generate-row { display: flex; gap: 8px; flex-wrap: wrap; }
-.profile-generate-row button { padding: 8px 16px; font-size: 13px; }
-.profile-scope { width: auto; min-width: 260px; }
-.profile-error { font-size: 13px; color: var(--danger); }
-.progress-text { font-size: 12px; color: var(--muted); min-width: 220px; }
-.profile-editor {
-  min-height: 300px; flex: 1; resize: vertical;
-  background: var(--panel); color: var(--text);
-  border: 1px solid var(--border); border-radius: 10px;
-  padding: 12px 14px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  font-size: 13px; line-height: 1.6; outline: none;
-}
-.profile-editor:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
-.profile-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.profile-actions button { padding: 7px 14px; font-size: 13px; }
-.profile-hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
-
 /* ── RIGHT-TO-LEFT TEXT (Arabic) ── */
 /* dir="auto" lets each message/title/input follow its own language; keep list
    bullets and code sensible inside right-to-left text. */
@@ -1776,7 +1780,7 @@ body {
 .message-text ul, .message-text ol { margin: 6px 0; margin-inline-start: 20px; }  /* indent on the text's own start side */
 .message-text li > ul, .message-text li > ol { margin: 2px 0 4px; margin-inline-start: 14px; }
 .message-text pre, .message-text code { direction: ltr; unicode-bidi: isolate; text-align: left; }
-#messageInput, .memory-search-input, .profile-editor { unicode-bidi: plaintext; text-align: start; }
+#messageInput, .memory-search-input { unicode-bidi: plaintext; text-align: start; }
 .session-title, .history-thread-title, .memory-result-title, .memory-thread-title { unicode-bidi: plaintext; }
 
 /* Download failure: show the full reason, wrapped */
@@ -2269,3 +2273,10 @@ body {
 .memory-results.selecting .memory-result { cursor: default; }
 .memory-result.selected { border-color: var(--accent); background: var(--accent-dim); }
 .memory-clear-btn { font-size: 12px; margin-inline-start: auto; align-self: center; }
+
+/* Settings: compact chat memory */
+.compact-memory-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.compact-memory-state { display: inline-flex; align-items: center; font-size: 13px; color: var(--text); }
+.compact-memory-btn { padding: 7px 14px; font-size: 13px; }
+.compact-memory-note { color: var(--text); }
+.compact-memory-warning { color: var(--fit-good); }

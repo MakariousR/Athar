@@ -109,4 +109,78 @@ test('an answer keeps its thinking steps (and "stopped") when the chat is reopen
   assert(!('steps' in plain) && !('stopped' in plain), 'nothing extra stored when there are no steps');
 });
 
+
+// ── Damaged stores ──
+test('a damaged sessions.json is set aside and the previous save is used: chats are never wiped', () => {
+  const quiet = console.warn; console.warn = () => {};
+  try {
+    const a = store.createSession();
+    store.appendMessage(a.id, 'user', 'first chat, first message');
+    const b = store.createSession();
+    store.appendMessage(b.id, 'user', 'second chat');
+    const file = path.join(userData, 'chats', 'sessions.json');
+    fs.writeFileSync(file, '[{"id":"s_1","title":"cut off mid-wri'); // a half-written file
+
+    const sessions = store.loadSessions();
+    assert(sessions.some((x) => x.id === a.id), 'recovered from the backup');
+    const aside = fs.readdirSync(path.dirname(file)).filter((n) => n.startsWith('sessions.json.corrupt-'));
+    assert.strictEqual(aside.length, 1, 'the damaged file is kept, not deleted');
+    assert(fs.readFileSync(path.join(path.dirname(file), aside[0]), 'utf8').includes('cut off'));
+
+    // The next save writes the recovered chats, not an empty list
+    const c = store.createSession();
+    const after = store.loadSessions().map((x) => x.id);
+    assert(after.includes(a.id) && after.includes(c.id), JSON.stringify(after));
+  } finally { console.warn = quiet; }
+});
+
+test('store files: backup on every save, missing main file falls back to it, read-only never renames', () => {
+  const { writeJsonStore, readJsonStore } = require(path.join(ROOT, 'src/main/utils/fs-utils'));
+  const file = path.join(userData, 'store-test.json');
+  assert.strictEqual(readJsonStore(file), undefined, 'no store yet');
+  writeJsonStore(file, JSON.stringify({ v: 1 }));
+  writeJsonStore(file, JSON.stringify({ v: 2 }));
+  assert.deepStrictEqual(readJsonStore(file), { v: 2 });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(`${file}.bak`, 'utf8')), { v: 1 }, 'the previous save is kept');
+  fs.rmSync(file); // e.g. stopped between the backup copy and the write
+  assert.deepStrictEqual(readJsonStore(file), { v: 1 });
+
+  fs.writeFileSync(file, '{ broken');
+  assert.deepStrictEqual(readJsonStore(file, { readOnly: true }), { v: 1 }, 'read-only: the backup');
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), '{ broken', 'read-only: nothing renamed');
+  const events = [];
+  assert.deepStrictEqual(readJsonStore(file, { onRecovered: (e) => events.push(e) }), { v: 1 });
+  assert(!fs.existsSync(file) && events.length === 1 && events[0].fromBackup);
+});
+
+
+test('a deleted chat does not live on in the backup', () => {
+  const s = store.createSession();
+  store.appendMessage(s.id, 'user', 'a secret I will delete');
+  store.createSession(); // a normal save: the backup now holds the chat
+  const bak = path.join(userData, 'chats', 'sessions.json.bak');
+  assert(fs.readFileSync(bak, 'utf8').includes('a secret I will delete'));
+  store.deleteSession(s.id);
+  assert(!fs.readFileSync(bak, 'utf8').includes('a secret I will delete'), 'gone from the backup too');
+});
+
+
+test('a damaged copy set aside is removed when something is deleted (it may hold the deleted chat)', () => {
+  const quiet = console.warn; console.warn = () => {};
+  try {
+    const s = store.createSession();
+    store.appendMessage(s.id, 'user', 'something to delete later');
+    store.createSession();
+    const dir = path.join(userData, 'chats');
+    fs.writeFileSync(path.join(dir, 'sessions.json'), '[{"broken'); // set aside on the next read, chats from the backup
+    store.loadSessions();
+    const asideNow = () => fs.readdirSync(dir).filter((n) => n.startsWith('sessions.json.corrupt-'));
+    assert(asideNow().length >= 1, 'set aside');
+    store.appendMessage(s.id, 'user', 'a normal save keeps the set-aside copy');
+    assert(asideNow().length >= 1);
+    store.deleteSession(s.id);
+    assert.deepStrictEqual(asideNow(), [], 'gone once something is deleted');
+  } finally { console.warn = quiet; }
+});
+
 done();

@@ -78,6 +78,10 @@
         <button id="setupDefaultBtn" class="primary-btn setup-choice-btn">⬇ Install Recommended (Qwen 2.5 Coder 7B)</button>
         <div class="setup-divider"><span>OR CHOOSE ANOTHER MODEL</span></div>
         <select id="setupModelSelect" class="model-select setup-select"></select>
+        <details class="fit-guide">
+          <summary>🟢🟡🟠🔴 What do the colours mean?</summary>
+          <div id="setupFitGuideBody" class="fit-guide-body"></div>
+        </details>
         <button id="setupSelectedBtn" class="secondary-btn setup-choice-btn">⬇ Install Selected Model</button>
       </div>
 
@@ -143,6 +147,10 @@
                   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
                   <input id="modelPickerSearch" class="mp-search" type="text" placeholder="Search models…" autocomplete="off" spellcheck="false" />
                 </div>
+                <details id="modelPickerFitGuide" class="fit-guide fit-guide-picker">
+                  <summary><span class="fit-dot fit-fast"></span><span class="fit-dot fit-good"></span><span class="fit-dot fit-slow"></span><span class="fit-dot fit-tight"></span> What do the colours mean?</summary>
+                  <div id="modelPickerFitGuideBody" class="fit-guide-body"></div>
+                </details>
                 <div id="modelPickerList" class="mp-list" role="listbox" aria-label="Models"></div>
               </div>
             </div>
@@ -156,6 +164,23 @@
               </div>
             </div>
           </div>
+        </section>
+
+        <section id="compactMemorySection" class="settings-section hidden">
+          <h3>Run bigger models faster</h3>
+          <p class="settings-desc">While answering, Ollama keeps the chat it's working on in memory, on your graphics card when it can.
+            <strong>Compact chat memory</strong> stores it in half the space, so more of a model fits on the card and some models move up a colour.
+            It helps most when a model doesn't fully fit on your card (in our tests, about 20% faster replies); a model that already fits gains little.</p>
+          <p class="settings-desc">Answers are slightly less exact. In our tests, English answers, code and long chats came out the same, but replies in Arabic
+            slipped into another language a little more often (11 of 30 answers, against 7 of 30 without it).</p>
+          <p class="settings-desc compact-memory-warning"><strong>If you write in Arabic, or another language that doesn't use the Latin alphabet
+            (such as Persian, Urdu, Hebrew, Russian or Hindi), turn compact chat memory off.</strong> We measured this in Arabic; other such languages may be affected the same way.</p>
+          <div class="compact-memory-row">
+            <span id="compactMemoryState" class="compact-memory-state"></span>
+            <button id="compactMemoryBtn" class="secondary-btn compact-memory-btn" type="button"></button>
+          </div>
+          <p id="compactMemoryNote" class="settings-desc compact-memory-note hidden"></p>
+          <p class="settings-desc cloud-privacy">Turning it on or off restarts Ollama, which takes a few seconds. It also applies to other apps on this computer that use Ollama.</p>
         </section>
 
         <section class="settings-section">
@@ -302,7 +327,6 @@
               <option value="gemini">Gemini</option>
               <option value="app">This app</option>
             </select>
-            <button id="openProfileBtn" class="secondary-btn memory-profile-btn" title="A summary of you, learned from your conversations — usable here and in other AI assistants">✨ Memory profile</button>
             <button id="memorySelectBtn" class="secondary-btn" title="Choose conversations to delete from your memory">Select</button>
           </div>
           <div id="memorySelectBar" class="memory-select-bar hidden">
@@ -347,54 +371,6 @@
           </div>
         </div>
 
-        <div id="memoryProfilePane" class="memory-pane hidden">
-          <div class="memory-thread-header">
-            <button id="profileBackBtn" class="secondary-btn memory-back-btn">← Back</button>
-            <div class="memory-thread-heading">
-              <div class="memory-thread-title">✨ Your memory profile</div>
-              <div id="profileMeta" class="memory-thread-meta"></div>
-            </div>
-            <label class="profile-toggle" title="Give the assistant this profile in every chat">
-              <input type="checkbox" id="profileEnabled" /> Use in my chats
-            </label>
-          </div>
-          <div class="profile-body">
-            <p class="profile-intro">
-              A short summary of you — your work, projects, tools and how you like answers — learned from
-              <strong>your own messages</strong> across ChatGPT, Claude, Gemini and this app. Review and edit it,
-              let the assistant use it here, or copy it into another AI assistant so it knows you too.
-              It is built by your local model and stays on this computer unless you copy it.
-              <strong>Give it a quick read before using or sharing it</strong> — a small local model can occasionally misread something.
-            </p>
-            <div class="profile-generate-row">
-              <select id="profileScope" class="model-select profile-scope">
-                <option value="40">Quick — your last 40 conversations</option>
-                <option value="80" selected>Standard — your last 80 conversations</option>
-                <option value="200">Thorough — your last 200 (slow)</option>
-              </select>
-              <button id="profileGenerateBtn" class="primary-btn">Build my profile</button>
-              <button id="profileCancelBtn" class="secondary-btn hidden">Cancel</button>
-            </div>
-            <div id="profileProgress" class="progress-wrap hidden">
-              <div class="progress-bar"><div class="progress-fill" id="profileProgressFill"></div></div>
-              <span id="profileProgressText" class="progress-text"></span>
-            </div>
-            <p id="profileError" class="profile-error hidden"></p>
-            <textarea id="profileEditor" class="profile-editor" dir="auto" spellcheck="false"
-                      placeholder="Your profile will appear here. You can also write it yourself."></textarea>
-            <div class="profile-actions">
-              <button id="profileSaveBtn" class="primary-btn" disabled>Save changes</button>
-              <button id="profileCopyBtn" class="secondary-btn">Copy profile</button>
-              <button id="profileCopyAboutBtn" class="secondary-btn" title="ChatGPT custom instructions — first field (max 1,500 characters)">Copy for ChatGPT · “About you”</button>
-              <button id="profileCopyHowBtn" class="secondary-btn" title="ChatGPT custom instructions — second field (max 1,500 characters)">Copy for ChatGPT · “How to respond”</button>
-              <button id="profileExportBtn" class="secondary-btn">Export .md</button>
-            </div>
-            <p class="profile-hint">
-              Paste into ChatGPT's custom instructions (two fields, 1,500 characters each), Claude's profile preferences,
-              or Gemini's saved info. Only what you copy leaves this app.
-            </p>
-          </div>
-        </div>
       </div>
 
       <div id="chatView" class="chat-view hidden">
