@@ -99,7 +99,7 @@ test('search_memory finds past chats with their ids, and filters by source', asy
   assert(/React state management/.test(claudeOnly) && !/ChatGPT ·/.test(claudeOnly));
   assert.match(await call('search_memory', { query: 'balcony tomatoes' }), /This app · "Garden plan"/, 'chats made in Athar are searched too');
   assert.match(await call('search_memory', { query: 'zxqv nothing like this' }), /Nothing in the user's past conversations matched/);
-  await assert.rejects(call('search_memory', { query: 'x', source: 'bing' }), /must be one of: chatgpt, claude, gemini, app/);
+  await assert.rejects(call('search_memory', { query: 'x', source: 'bing' }), /must be one of: chatgpt, claude, gemini, claude-code, codex, app/);
   await assert.rejects(call('search_memory', { query: '  ' }), /empty/);
 });
 

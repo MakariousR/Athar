@@ -70,7 +70,7 @@ test('with Search on, a page from neither the user nor a search result needs app
   assert(/did not allow/.test(out), out);
 });
 
-test('the model gets web tools only when this answer may search: Athar\'s search tool, or Google\'s for Gemini 3+', () => {
+test('the model gets web tools only when this answer may search: Athar\'s own search tool', () => {
   const base = { executeTool: async () => '', onStatus() {}, workspaceDir: ws };
   assert.deepStrictEqual(Object.keys(agentLoop.buildToolSet(base)).sort(), [
     'get_current_time', 'git_diff', 'git_log', 'git_status', 'list_chat_resources',
@@ -78,8 +78,6 @@ test('the model gets web tools only when this answer may search: Athar\'s search
   ], 'read-only, and no web without Search');
   const withSearch = Object.keys(agentLoop.buildToolSet({ ...base, web: { tools: true } }));
   assert(withSearch.includes('web_search') && withSearch.includes('fetch_web_page'));
-  const google = agentLoop.buildToolSet({ ...base, web: { googleTools: { google_search: { type: 'provider' }, url_context: { type: 'provider' } } } });
-  assert(google.google_search && google.url_context && !google.web_search, 'Google\'s instead of Athar\'s');
   const noFolder = agentLoop.buildToolSet({ ...base, workspaceDir: null });
   assert(!('read_file' in noFolder));
 });

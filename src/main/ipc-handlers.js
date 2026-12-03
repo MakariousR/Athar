@@ -1,6 +1,6 @@
 // Copyright (C) 2026 Makarious Robert
 // SPDX-License-Identifier: AGPL-3.0-or-later
-const { ipcMain: electronIpcMain, dialog, BrowserWindow, shell, app } = require('electron');
+const { ipcMain: electronIpcMain, dialog, BrowserWindow, shell, app, clipboard, nativeImage } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { parseAnyExport } = require('./parser/chatgpt-parser');
@@ -21,6 +21,8 @@ const { getMemory } = require('./memory');
 const mcpConnect = require('./mcp/connect');
 const { getHardware } = require('./hardware');
 const { tokenize } = require('./memory/bm25');
+const { computeWrapped } = require('./memory/wrapped');
+const { LiveSync } = require('./sync/live-sync');
 
 let activeWorkspacePath = null;
 // Answers being written, by chat — so the Stop button can stop one
@@ -363,6 +365,62 @@ function registerIpcHandlers() {
   // Load the index + pick up in-app chats shortly after startup (not blocking window creation).
   setTimeout(syncAppMemory, 800);
 
+  // Live sync from coding agents' session logs (off until the user turns a source on)
+  const broadcast = (channel, payload) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send(channel, payload);
+    }
+  };
+  const liveSync = new LiveSync({ memory, statePath: path.join(app.getPath('userData'), 'sync.json') });
+  liveSync.on('status', (status) => broadcast('sync:status', status));
+  liveSync.on('synced', (result) => broadcast('sync:synced', result));
+  setTimeout(() => liveSync.start(), 1500);
+
+  ipcMain.handle('sync:status', () => {
+    try { return { success: true, ...liveSync.status() }; }
+    catch (err) { return { success: false, error: err.message }; }
+  });
+  ipcMain.handle('sync:set', (event, source, on) => {
+    try { return { success: true, ...liveSync.setEnabled(String(source), Boolean(on)) }; }
+    catch (err) { return { success: false, error: err.message }; }
+  });
+
+  // Wrapped: the year in numbers, computed here from the memory
+  ipcMain.handle('wrapped:get', (event, year) => {
+    try { return { success: true, ...computeWrapped(memory.allThreads(), { year: Number(year) || null }) }; }
+    catch (err) { return { success: false, error: err.message }; }
+  });
+  // The share image the window drew: saved where the user chooses, or copied
+  const pngFrom = (dataUrl) => {
+    const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
+    if (!m || m[1].length > 20 * 1024 * 1024) throw new Error('Not a PNG image.');
+    return Buffer.from(m[1], 'base64');
+  };
+  ipcMain.handle('wrapped:save-image', async (event, dataUrl, year) => {
+    try {
+      const png = pngFrom(dataUrl);
+      const win = BrowserWindow.fromWebContents(event.sender);
+      const { canceled, filePath } = await dialog.showSaveDialog(win, {
+        title: 'Save your Wrapped image',
+        defaultPath: path.join(app.getPath('pictures'), `${`Athar Wrapped ${Number(year) || ''}`.trim()}.png`),
+        filters: [{ name: 'PNG image', extensions: ['png'] }]
+      });
+      if (canceled || !filePath) return { success: false, canceled: true };
+      require('fs').writeFileSync(filePath, png);
+      return { success: true, filePath };
+    } catch (err) { return { success: false, error: err.message }; }
+  });
+  ipcMain.handle('wrapped:copy-image', (event, dataUrl) => {
+    try {
+      clipboard.writeImage(nativeImage.createFromBuffer(pngFrom(dataUrl)));
+      return { success: true };
+    } catch (err) { return { success: false, error: err.message }; }
+  });
+  ipcMain.handle('wrapped:show-file', (event, filePath) => {
+    if (typeof filePath === 'string' && filePath.toLowerCase().endsWith('.png')) shell.showItemInFolder(filePath);
+    return { success: true };
+  });
+
   ipcMain.handle('memory:import', async (event, filePath) => {
     try {
       const threads = parseAnyExport(filePath);
@@ -437,17 +495,19 @@ function registerIpcHandlers() {
       const chats = list.filter((id) => appIds.has(id));
       for (const id of chats) store.deleteSession(id);
       if (chats.length) syncAppMemory();
-      return { success: true, removed: memory.deleteThreads(list.filter((id) => !appIds.has(id))), chatsDeleted: chats.length };
+      const imported = list.filter((id) => !appIds.has(id));
+      liveSync.markDeleted(imported); // a synced session stays deleted until it continues
+      return { success: true, removed: memory.deleteThreads(imported), chatsDeleted: chats.length };
     } catch (err) { return { success: false, error: err.message }; }
   });
 
   ipcMain.handle('memory:clear-imported', async () => {
-    try { return { success: true, removed: memory.clearImported() }; }
+    try { liveSync.forgetAll(); return { success: true, removed: memory.clearImported() }; }
     catch (err) { return { success: false, error: err.message }; }
   });
 
   ipcMain.handle('memory:delete-source', async (event, source) => {
-    try { return { success: true, removed: memory.deleteSource(source) }; }
+    try { liveSync.forgetSource(source); return { success: true, removed: memory.deleteSource(source) }; }
     catch (err) { return { success: false, error: err.message }; }
   });
 
@@ -549,6 +609,7 @@ function registerIpcHandlers() {
       const controller = new AbortController();
       activeRuns.set(sessionId, controller);
       const steps = []; // the "Thought process" steps, saved with the answer
+      let webSources = []; // the web pages the answer may cite as [1], [2]…
 
       // Mirrors what the renderer is showing: tokens append, a `reset` status
       // clears (a new agent step started, so the earlier text wasn't the answer).
@@ -597,6 +658,7 @@ function registerIpcHandlers() {
           },
           (statusMessage) => {
             if (statusMessage && statusMessage.type === 'reset') visibleReply = '';
+            else if (statusMessage && statusMessage.type === 'web-sources') webSources = statusMessage.sources || [];
             else if (statusMessage && statusMessage.type !== 'progress' && statusMessage.text) steps.push(statusMessage.text);
             send('chat:status', { status: statusMessage });
           },
@@ -635,12 +697,12 @@ function registerIpcHandlers() {
       // cited ([M1]…), so the source chips survive reopening the chat.
       const cited = citedRefs(reply);
       const sources = memorySources.map((s) => ({ ...s, cited: cited.has(s.ref) }));
-      store.appendMessage(sessionId, 'assistant', reply, [], [], { sources, steps, stopped });
+      store.appendMessage(sessionId, 'assistant', reply, [], [], { sources, steps, stopped, webSources });
 
       const updated = store.getSession(sessionId);
       event.sender.send('chat:session-updated', { id: sessionId, title: updated.title });
 
-      return { success: true, reply, sources, steps, stopped };
+      return { success: true, reply, sources, steps, stopped, webSources };
     } catch (err) {
       console.error('chat:send error:', err);
       return { success: false, error: err.message };

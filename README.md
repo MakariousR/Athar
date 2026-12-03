@@ -20,6 +20,15 @@ Copyright (C) 2026 Makarious Robert. Free and open source under the
 - **Understands how you ask.** "What did I ask Claude about my salary last year?"
   searches only Claude, only last year, for "salary". "Summarize my last chat" or
   "the chat about the bakery database" answers from that one conversation.
+- **Live sync from your coding agents.** Turn it on for Claude Code or Codex and every
+  session you have with them lands in your memory a few seconds after it changes: no
+  export, no email, no zip. Ask "what did I fix in Claude Code last week?" and get the
+  answer from your own sessions.
+- **Athar Wrapped: your year with AI.** How many conversations you had, your longest
+  streak, the hour you ask the most (night owl or early bird?), your top topics, which
+  assistant you used for what, and your longest conversation, as a short story of cards.
+  It ends with one image to save or copy and share. It's all computed on your computer,
+  with no model and no upload.
 - **Search and browse your history.** The Memory view lists every conversation,
   filters by source, opens a conversation at the matching passage, and starts a new
   chat about it. Files that Claude created or edited in your chats are rebuilt and
@@ -131,6 +140,25 @@ Open **Settings** to switch model, download another local model, add a Gemini ke
 connect Claude. With a Gemini model, if it reaches its free limit, another Gemini model
 answers. Features a model can't do (images, tools) are switched off and explained.
 
+### Live sync (Claude Code and Codex)
+
+In **Settings → Live sync**, turn on **Claude Code** or **Codex**. Athar reads every
+session these tools have saved on this computer (`~/.claude/projects` and
+`~/.codex/sessions`, or `CLAUDE_CONFIG_DIR` / `CODEX_HOME` if you set them),
+watches the folder, and updates a session a few seconds after you stop typing in it.
+It reads these files and never changes them. It keeps what you typed, the agent's replies
+and a one-line note per command or file edit. Tool output, file contents and injected
+context are left out. In searches, "in Claude Code" and "in Codex" filter to those
+sessions. If you delete a synced session in Athar, it stays deleted unless you continue it.
+
+### Wrapped
+
+Click **Wrapped** in the sidebar for your year with AI. Use the arrow keys or buttons to
+move through the cards, and the year menu to look back at earlier years. The last card
+draws a shareable image (1080 × 1350). You can hide your topics on it, then **Save
+image** or **Copy** it. Topics come from your conversation titles, and times are your
+computer's local time.
+
 ### Your memory in Claude Desktop and Claude Code
 
 In **Settings → Use your memory in Claude**:
@@ -156,7 +184,7 @@ online is limited to what you choose:
   products.
 - **Claude:** only what Claude looks up in your memory goes to Anthropic, as part of
   your Claude chat.
-- **Search on:** search words go to DuckDuckGo (or Google Search with Gemini 3+), and
+- **Search on:** search words go to DuckDuckGo (with every model, Gemini included), and
   pages are opened like a browser would.
 - **Downloads:** Ollama and models come from ollama.com and its model library.
 

@@ -74,7 +74,9 @@ test('Google\'s errors in plain words', () => {
   const fe = (err) => cloud.friendlyError(err, 'gemini/gemini-3.1-pro-preview');
   assert(/Gemini API key isn't valid/.test(fe({ status: 400, message: 'API key not valid. [reason: API_KEY_INVALID]' })));
   assert(/isn't available on your free Gemini plan/.test(fe({ status: 429, message: 'generate_content_free_tier_requests, limit: 0' })));
-  assert(/Gemini usage limit for the moment/.test(fe({ status: 429, message: 'Resource has been exhausted (e.g. check quota). limit: 10' })));
+  assert(/Gemini limit on requests per minute/.test(fe({ status: 429, message: 'Resource has been exhausted (e.g. check quota). limit: 10' })));
+  // No quota named: Google is busy, not the user's limit
+  assert(/high demand at Google.*isn't your limit/.test(fe({ status: 429, message: 'Resource has been exhausted (e.g. check quota).' })));
   // Google says "check your plan and billing details" for every free limit: it's a limit, not "no credit"
   const daily = { status: 429, message: 'You exceeded your current quota, please check your plan and billing details. Quota exceeded for metric: generate_content_free_tier_requests, limit: 20. GenerateRequestsPerDayPerProjectPerModel-FreeTier' };
   assert(/reached its free Gemini limit for today/.test(fe(daily)) && !/credit/.test(fe(daily)), fe(daily));

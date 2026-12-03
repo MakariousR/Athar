@@ -227,59 +227,77 @@ function createModel(name) {
   return PROVIDERS[provider].create(key, modelId(name));
 }
 
-// ─── Searching the web ───────────────────────────────────────────────────────
-// Gemini 3 and newer can use Google Search (and read linked pages) next to
-// Athar's own tools (memory search, files). Gemini 2.x can't combine them —
-// those, and any model whose Google Search fails, use Athar's search tool.
-
-const googleSearchUnsupported = new Set(); // models that refused Google Search with other tools (this session)
-
-function canUseGoogleSearch(name) {
-  if (providerOf(name) !== 'gemini' || googleSearchUnsupported.has(name)) return false;
-  const m = /^gemini-(\d+)/.exec(modelId(name));
-  return Boolean(m) && Number(m[1]) >= 3;
-}
-
-/** Google Search and URL reading, as AI SDK tools (no key needed to describe them). */
-function googleTools() {
-  const { google } = require('@ai-sdk/google');
-  return { google_search: google.tools.googleSearch({}), url_context: google.tools.urlContext({}) };
-}
-
-/** Google refused its tools next to function tools: this model uses Athar's search tool from now on. */
-function isGoogleToolsRefusal(err) {
-  const status = err && (err.status || err.statusCode);
-  const message = String((err && (err.message || err.responseBody)) || '');
-  return (status === 400 || !status) && /(google_?search|url_?context|built-?in tool|function calling|tool use|multiple tools|unsupported).{0,120}(not supported|unsupported|cannot|can't|isn't)|not supported.{0,60}(tool|function calling)/i.test(message);
-}
-
-function stopGoogleSearch(name) {
-  googleSearchUnsupported.add(name);
-}
 
 // ─── Errors ──────────────────────────────────────────────────────────────────
+
+/** Everything an error says: its message, the provider's reply, and the last attempt's when the SDK retried. */
+function errorText(err) {
+  if (!err) return '';
+  const parts = [err.message, err.responseBody];
+  if (err.lastError) parts.push(err.lastError.message, err.lastError.responseBody);
+  return parts.filter((p) => typeof p === 'string' && p).join('\n');
+}
+
+/**
+ * What a "limit" error (HTTP 429 / RESOURCE_EXHAUSTED) really is. Google sends
+ * the same 429 for two different things:
+ *   - YOUR quota: the reply names it ("Quota exceeded for metric: …, limit: N",
+ *     a QuotaFailure with a quotaId such as …PerMinute…, …PerDay…, …InputTokens…)
+ *   - ITS capacity: "Resource has been exhausted (e.g. check quota)." with no
+ *     quota named, when the model is in high demand. Not the user's limit, and
+ *     not on their usage page.
+ * Returns null when the error isn't about limits.
+ */
+function limitKind(err) {
+  const last = (err && err.lastError) || {};
+  const status = err && (err.status || err.statusCode || last.status || last.statusCode);
+  const text = errorText(err);
+  if (!(status === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(text))) return null;
+  if (/limit:\s*0\b/.test(text)) return 'not-in-plan';
+  const quotaNamed = /Quota exceeded for metric|quotaId|QuotaFailure|limit:\s*\d/i.test(text);
+  if (!quotaNamed && /Resource (?:has been )?exhausted|RESOURCE_EXHAUSTED/i.test(text) && !/rate.?limit/i.test(text)) return 'capacity';
+  if (/PerDay/i.test(text)) return 'daily';
+  if (/input_token|InputTokens|TokensPer/i.test(text)) return 'tokens';
+  return 'minute';
+}
+
+/** What the provider said, short enough for one line: "Quota exceeded for metric: …, limit: 20". */
+function providerSays(err) {
+  const text = errorText(err);
+  let message = '';
+  for (const part of text.split('\n')) {
+    try { const body = JSON.parse(part); if (body && body.error && body.error.message) { message = body.error.message; break; } } catch { /* not JSON */ }
+  }
+  if (!message) message = text;
+  const metric = /Quota exceeded for metric:[^\n*]*/i.exec(message);
+  const line = (metric ? metric[0] : message.split('\n')[0]).replace(/generativelanguage\.googleapis\.com\//g, '').replace(/\s+/g, ' ').trim();
+  return line.length > 180 ? `${line.slice(0, 179)}…` : line;
+}
 
 /** The providers' errors in plain words. */
 function friendlyError(err, name = null, provider = providerOf(name)) {
   const status = err && (err.status || err.statusCode);
-  const message = String((err && (err.message || err.responseBody)) || '');
+  const message = errorText(err);
   const p = PROVIDERS[provider] || { name: 'The cloud model', company: 'the provider', keyUrl: '' };
   const which = name ? `${modelLabel(name)} ` : 'This model ';
   if (/^No \w+ API key is set/.test(message)) return message;
   if (/API_KEY_INVALID|API key not valid|invalid.{0,10}api.?key|incorrect api key|authentication_error|invalid x-api-key/i.test(message) || status === 401) {
     return `The ${p.name} API key isn't valid. Copy it again from ${p.keyUrl} and paste the whole key.`;
   }
-  // Google's limit errors say "You exceeded your current quota, please check your plan and billing
-  // details" for every free-plan limit — which limit it is, is in the details
-  if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(message)) {
-    if (/limit:\s*0\b/.test(message)) {
-      return `${which}isn't available on your free ${p.name} plan. Choose another ${p.name} model in Settings.`;
-    }
-    if (/PerDay/i.test(message)) {
-      return `${which}reached its free ${p.name} limit for today. It resets at midnight California time (around 10–11 AM in Egypt); meanwhile choose another model.`;
-    }
-    return `You've reached your ${p.name} usage limit for the moment. Wait a minute and try again, or choose another model.`;
+  // Google's limit errors say "You exceeded your current quota…" for every limit, and a
+  // bare "Resource has been exhausted" when the model is busy on Google's side: see limitKind
+  const limit = limitKind(err);
+  if (limit === 'not-in-plan') return `${which}isn't available on your free ${p.name} plan. Choose another ${p.name} model in Settings.`;
+  if (limit === 'capacity') {
+    return `${which}is in high demand at ${p.company} right now, so it turned the request away. This isn't your limit and doesn't count against it. Try again in a moment, or choose another model.`;
   }
+  if (limit === 'daily') {
+    return `${which}reached its free ${p.name} limit for today. It resets at midnight California time (around 10–11 AM in Egypt); meanwhile choose another model.`;
+  }
+  if (limit === 'tokens') {
+    return `${which}reached its per-minute limit on how much text it can read. A long chat, big attachments or several tool steps add up quickly. Wait a minute, or start a new chat.`;
+  }
+  if (limit) return `You've reached your ${p.name} limit on requests per minute. Wait a minute and try again, or choose another model.`;
   if (status === 529 || /overloaded/i.test(message)) return `${p.company}'s servers are busy right now. Try again in a moment.`;
   if (status === 403 || /PERMISSION_DENIED|does not have access|not available in your (country|region)|location is not supported|unsupported_country/i.test(message)) {
     return `${p.company} refused the request: this model may not be available for your key or in your region.`;
@@ -316,12 +334,15 @@ function msUntilPacificMidnight(now = new Date()) {
  */
 function classifyError(err, now = new Date()) {
   const status = err && (err.status || err.statusCode);
-  const message = String((err && (err.message || err.responseBody)) || '');
-  if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate_limit/i.test(message)) {
-    if (/limit:\s*0\b/.test(message)) return { kind: 'not-in-plan', until: Infinity };
-    if (/PerDay/i.test(message)) return { kind: 'daily', until: now.getTime() + msUntilPacificMidnight(now) };
+  const message = errorText(err);
+  const limit = limitKind(err);
+  if (limit) {
+    if (limit === 'not-in-plan') return { kind: 'not-in-plan', until: Infinity };
+    if (limit === 'daily') return { kind: 'daily', until: now.getTime() + msUntilPacificMidnight(now) };
+    // Busy on Google's side: worth trying this model again soon
+    if (limit === 'capacity') return { kind: 'capacity', until: now.getTime() + 30 * 1000 };
     const retry = /retry in ([\d.]+)\s*s/i.exec(message) || /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/.exec(message) || /try again in ([\d.]+)\s*s/i.exec(message);
-    return { kind: 'minute', until: now.getTime() + (retry ? Math.ceil(Number(retry[1])) : 60) * 1000 };
+    return { kind: limit, until: now.getTime() + (retry ? Math.ceil(Number(retry[1])) : 60) * 1000 };
   }
   if (status === 529 || /overloaded_error/i.test(message)) return { kind: 'busy', until: now.getTime() + 30 * 1000 };
   if (status === 404 || /is not found|not supported for generateContent|model_not_found|not_found_error|no longer available|has been deprecated|does not exist/i.test(message)) {
@@ -359,7 +380,9 @@ async function fallbackOrder(name) {
 function unavailableReason(kind) {
   return {
     daily: 'reached its free limit for today',
-    minute: 'reached its limit for this minute',
+    minute: 'reached its limit on requests per minute',
+    tokens: 'reached its per-minute limit on how much text it can read',
+    capacity: 'is in high demand at Google right now (not your limit)',
     busy: 'is overloaded right now',
     'not-in-plan': 'isn\'t in your plan',
     gone: 'isn\'t available anymore'
@@ -394,10 +417,7 @@ module.exports = {
   fallbackOrder,
   unavailableReason,
   modelLabel,
-  canUseGoogleSearch,
-  googleTools,
-  isGoogleToolsRefusal,
-  stopGoogleSearch,
+  providerSays,
   // for tests
   _internals: {
     PROVIDERS, versionOf, fetchModels, msUntilPacificMidnight,

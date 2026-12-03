@@ -33,6 +33,16 @@ test('why a model can\'t answer, and for how long it is set aside', () => {
   assert.deepStrictEqual([minute.kind, minute.until - now.getTime()], ['minute', 35 * 1000], 'Google\'s "retry in 34.5s"');
   assert.strictEqual(gemini.classifyError({ status: 429, message: NOT_IN_PLAN }).kind, 'not-in-plan');
   assert.strictEqual(gemini.classifyError({ status: 404, message: RETIRED }).kind, 'gone');
+  // Google turning requests away for lack of capacity names no quota: not the user's limit, retried soon
+  const capacity = gemini.classifyError({ status: 429, message: '{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}' }, now);
+  assert.deepStrictEqual([capacity.kind, capacity.until - now.getTime()], ['capacity', 30 * 1000]);
+  assert.strictEqual(gemini.unavailableReason('capacity'), 'is in high demand at Google right now (not your limit)');
+  // The per-minute limit on input tokens (long chats, attachments, several tool steps)
+  const TOKENS = '{"error":{"code":429,"message":"Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_input_token_count, limit: 250000. Please retry in 20s.","details":[{"violations":[{"quotaId":"GenerateContentInputTokensPerModelPerMinute-FreeTier"}]}]}}';
+  assert.strictEqual(gemini.classifyError({ status: 429, message: TOKENS }, now).kind, 'tokens');
+  // After the SDK's own retry the error is wrapped: the provider's reply is in the last attempt
+  const wrapped = { message: 'Failed after 2 attempts. Last error: You exceeded your current quota.', lastError: { statusCode: 429, message: 'You exceeded your current quota.', responseBody: DAILY } };
+  assert.strictEqual(gemini.classifyError(wrapped, now).kind, 'daily', 'the quotaId in the body says it is the daily limit');
   // Errors every model would hit: no switching
   assert.strictEqual(gemini.classifyError({ status: 400, message: 'API key not valid. [reason: API_KEY_INVALID]' }), null);
   assert.strictEqual(gemini.classifyError(new Error('fetch failed')), null);
@@ -89,14 +99,15 @@ test('the chosen Gemini model reached its daily limit: the next one answers, and
   try {
     const first = await ask('gemini/gemini-3.5-flash');
     assert(first.text.startsWith('You chose PostgreSQL.'), first.text);
-    assert(/_Answered by Gemini 2\.5 Flash: Gemini 3\.5 Flash reached its free limit for today\._$/.test(first.text), first.text);
+    // …with Google's own words, to check against the usage page
+    assert(/_Answered by Gemini 2\.5 Flash: Gemini 3\.5 Flash reached its free limit for today \(Google: “Quota exceeded for metric: generate_content_free_tier_requests, limit: 250, model: gemini-3\.5-flash”\)\._$/.test(first.text), first.text);
     assert(first.steps.some((s) => /Gemini 3\.5 Flash reached its free limit for today — trying Gemini 2\.5 Flash…/.test(s)), first.steps.join(' | '));
     assert.strictEqual(calls.n, 1);
 
     // The next message: the chosen model isn't tried again until the limit resets
     const second = await ask('gemini/gemini-3.5-flash');
     assert.strictEqual(calls.n, 1, 'not asked again today');
-    assert(/_Answered by Gemini 2\.5 Flash: Gemini 3\.5 Flash reached its free limit for today\._$/.test(second.text), second.text);
+    assert(/_Answered by Gemini 2\.5 Flash: Gemini 3\.5 Flash reached its free limit for today\._$/.test(second.text), second.text); // set aside earlier: no fresh reply
   } finally {
     gemini.createModel = original;
   }
@@ -124,38 +135,29 @@ test('every Gemini model at its limit: a plain message; a bad key: no switching'
   }
 });
 
-test('Search on: Gemini 3+ gets Google Search; if Google refuses it next to other tools, Athar\'s search tool instead', async () => {
+test('Search on: every Gemini model uses Athar\'s own web search, never Google Search', async () => {
   gemini._internals.resetUnavailable();
-  assert(gemini.canUseGoogleSearch('gemini/gemini-3.5-flash') && !gemini.canUseGoogleSearch('gemini/gemini-2.5-flash') && !gemini.canUseGoogleSearch('gemini/gemma-4-27b-it'));
   await gemini.setKey('gemini', 'AIzaSyD-test_key_1234567890abcdefghij', { fetchImpl: async () => ({ ok: true, status: 200,
-    json: async () => ({ models: [{ name: 'models/gemini-3.5-flash', displayName: 'Gemini 3.5 Flash', supportedGenerationMethods: ['generateContent'] }] }) }) });
+    json: async () => ({ models: [{ name: 'models/gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite', supportedGenerationMethods: ['generateContent'] }] }) }) });
   const seenTools = [];
   const model = new MockLanguageModelV4({
     doStream: async (opts) => {
-      const names = (opts.tools || []).map((t) => t.name);
-      seenTools.push(names);
-      if (names.includes('google_search')) {
-        throw new APICallError({ message: 'Tool use with function calling is unsupported', url: 'x', requestBodyValues: {}, statusCode: 400,
-          responseBody: '{"error":{"code":400,"message":"Tool use with function calling is unsupported"}}', isRetryable: false });
-      }
+      seenTools.push((opts.tools || []).map((t) => t.name));
       return answering('Gold is about $3,900 an ounce today (Reuters, 2 Oct 2026).').doStream(opts);
     }
   });
   const original = gemini.createModel;
   gemini.createModel = () => model;
   try {
-    const steps = [];
-    const text = await client.generate('What is the price of gold today?', null, [], 'gemini/gemini-3.5-flash', () => {}, (s) => { if (s && s.text) steps.push(s.text); },
+    const text = await client.generate('What is the price of gold today?', null, [], 'gemini/gemini-3.5-flash-lite', () => {}, () => {},
       [], null, null, [], null, { searchOn: true });
-    assert(seenTools[0].includes('google_search') && seenTools[0].includes('url_context') && seenTools[0].includes('search_memory'), JSON.stringify(seenTools[0]));
-    assert(seenTools[1].includes('web_search') && !seenTools[1].includes('google_search'), JSON.stringify(seenTools[1]));
-    assert(steps.some((s) => /can't use Google Search here — searching with Athar's search instead/.test(s)), steps.join(' | '));
+    assert(seenTools[0].includes('web_search') && seenTools[0].includes('fetch_web_page') && seenTools[0].includes('search_memory'), JSON.stringify(seenTools[0]));
+    assert(!seenTools.flat().some((n) => /google_search|url_context/.test(n)), 'no Google Search, on any request');
     assert(/Reuters/.test(text) && !/training data/.test(text), 'searched: no "training data" note');
-    assert(!gemini.canUseGoogleSearch('gemini/gemini-3.5-flash'), 'remembered for this session');
 
     // Search off: no web tools at all, and the answer says how old its information is
     seenTools.length = 0;
-    const off = await client.generate('What is the price of gold today?', null, [], 'gemini/gemini-3.5-flash', () => {}, () => {});
+    const off = await client.generate('What is the price of gold today?', null, [], 'gemini/gemini-3.5-flash-lite', () => {}, () => {});
     assert(!seenTools[0].some((n) => /web_search|fetch_web_page|google_search/.test(n)), JSON.stringify(seenTools[0]));
     assert(/training data/.test(off), off);
   } finally {

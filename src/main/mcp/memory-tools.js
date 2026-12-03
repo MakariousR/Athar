@@ -11,7 +11,7 @@ const path = require('path');
 const { MemoryIndex, SOURCE_NAMES } = require('../memory/memory-index');
 const { readJsonStore } = require('../utils/fs-utils');
 
-const SOURCES = ['chatgpt', 'claude', 'gemini', 'app'];
+const SOURCES = ['chatgpt', 'claude', 'gemini', 'claude-code', 'codex', 'app'];
 const SEARCH_DEFAULT = 8;
 const SEARCH_MAX = 20;
 const LIST_DEFAULT = 30;
@@ -142,7 +142,7 @@ function memoryTools({ getMemory }) {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'What to look for, in the user\'s words (any language).' },
-        source: { type: 'string', enum: SOURCES, description: 'Only conversations from this app ("app" = chats made in Athar).' },
+        source: { type: 'string', enum: SOURCES, description: 'Only conversations from this app ("app" = chats made in Athar; "claude-code" and "codex" = coding-agent sessions from this computer).' },
         limit: { type: 'integer', minimum: 1, maximum: SEARCH_MAX, description: `How many excerpts (default ${SEARCH_DEFAULT}).` }
       },
       required: ['query'],
@@ -183,7 +183,7 @@ function memoryTools({ getMemory }) {
       type: 'object',
       properties: {
         title_contains: { type: 'string', description: 'Only conversations whose title contains this text.' },
-        source: { type: 'string', enum: SOURCES, description: 'Only conversations from this app ("app" = chats made in Athar).' },
+        source: { type: 'string', enum: SOURCES, description: 'Only conversations from this app ("app" = chats made in Athar; "claude-code" and "codex" = coding-agent sessions from this computer).' },
         from: { type: 'string', description: 'Only conversations on or after this day, e.g. 2025-03-01.' },
         to: { type: 'string', description: 'Only conversations on or before this day, e.g. 2025-03-31.' },
         offset: { type: 'integer', minimum: 0, description: 'Skip this many (for the next page).' },

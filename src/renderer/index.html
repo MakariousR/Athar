@@ -193,6 +193,13 @@
         </section>
 
         <section class="settings-section">
+          <h3>Live sync <span class="settings-optional">optional</span></h3>
+          <p class="settings-desc">Keep your coding-agent sessions in your memory as you work, with no export to request. Athar reads the session logs these tools keep on this computer and adds each session a few seconds after it changes.</p>
+          <div id="syncSources" class="cloud-providers"></div>
+          <p class="settings-desc cloud-privacy">Read-only: Athar never changes these files. Only what you typed, the agent's replies and a one-line note per command or file edit are kept; tool output and file contents are left out. Turning a source off keeps what was already synced.</p>
+        </section>
+
+        <section class="settings-section">
           <h3>Use your memory in Claude <span class="settings-optional">optional</span></h3>
           <p class="settings-desc">Let Claude Desktop or Claude Code search your past chats from Athar, with your own Claude plan. Claude can then look up what you discussed before when it helps.</p>
           <div id="mcpApps" class="cloud-providers"></div>
@@ -240,6 +247,30 @@
     </div>
   </div>
 
+  <!-- WRAPPED: the year with AI, as a short story of cards -->
+  <div id="wrappedModal" class="wrapped-modal hidden" role="dialog" aria-labelledby="wrappedHeading">
+    <div class="wrapped-shell">
+      <div class="wrapped-top">
+        <span id="wrappedHeading" class="wrapped-brand">Athar Wrapped</span>
+        <select id="wrappedYear" class="model-select wrapped-year" title="Choose a year"></select>
+        <span class="wrapped-spacer"></span>
+        <button id="wrappedCloseBtn" class="icon-action" title="Close (Esc)" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="wrapped-stage">
+        <button id="wrappedPrev" class="wrapped-arrow" title="Previous (←)" aria-label="Previous">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+        </button>
+        <div id="wrappedCard" class="wrapped-card" aria-live="polite"></div>
+        <button id="wrappedNext" class="wrapped-arrow" title="Next (→)" aria-label="Next">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+      </div>
+      <div id="wrappedDots" class="wrapped-dots" role="tablist" aria-label="Cards"></div>
+    </div>
+  </div>
+
   <div id="appShell" class="app-shell hidden">
 
     <aside id="sidebar" class="sidebar">
@@ -255,6 +286,10 @@
         <button id="navMemoryBtn" class="nav-item" title="Search and browse your past conversations">
           <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
           <span>Memory</span>
+        </button>
+        <button id="navWrappedBtn" class="nav-item" title="Your year with AI, in numbers">
+          <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z"/></svg>
+          <span>Wrapped</span>
         </button>
       </nav>
 
@@ -326,6 +361,8 @@
               <option value="chatgpt">ChatGPT</option>
               <option value="claude">Claude</option>
               <option value="gemini">Gemini</option>
+              <option value="claude-code">Claude Code</option>
+              <option value="codex">Codex</option>
               <option value="app">This app</option>
             </select>
             <button id="memorySelectBtn" class="secondary-btn" title="Choose conversations to delete from your memory">Select</button>
@@ -424,5 +461,6 @@
   <script src="vendor/katex/katex.min.js"></script>
   <script src="model-catalog.js"></script>
   <script src="chat.js"></script>
+  <script src="wrapped.js"></script>
 </body>
 </html>

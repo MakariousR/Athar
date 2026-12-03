@@ -405,6 +405,22 @@ function formatMemoryToolResult(query, { passages, note }) {
     blocks.join('\n\n');
 }
 
+/**
+ * The number a web page is cited by in this answer ([1], [2]…), the same each
+ * time the page comes back. The list goes to the window (status 'web-sources'),
+ * which turns the citations into links and lists the sources under the answer.
+ */
+function addWebSource(turn, title, url, onStatus) {
+  if (!turn.sources) turn.sources = [];
+  const key = normalizeLink(url);
+  const known = turn.sources.find((s) => normalizeLink(s.url) === key);
+  if (known) return known.n;
+  const n = turn.sources.length + 1;
+  turn.sources.push({ n, title: String(title || '').trim().slice(0, 200) || url, url });
+  onStatus({ type: 'web-sources', sources: turn.sources.map((s) => ({ ...s })) });
+  return n;
+}
+
 // ─── Tool executor ───────────────────────────────────────────────────────────
 async function executeTool(toolName, rawArgs, onStatus = () => {}, workspaceDir = null, onRequestPermission = null, modelName = null, userText = null, sessionId = null, turn = null) {
   const args = normalizeToolArgs(toolName, rawArgs);
@@ -433,9 +449,15 @@ async function executeTool(toolName, rawArgs, onStatus = () => {}, workspaceDir 
       if (!query) return 'ERROR: web_search needs a query.';
       onStatus({ icon: '🌐', text: `Searching the web for: "${query}"` });
       const result = await searchWebTool(query, onStatus, { signal: turn.signal });
-      const text = typeof result === 'string' ? result : JSON.stringify(result);
+      let text = typeof result === 'string' ? result : JSON.stringify(result);
       // Pages from these results may be opened without asking
       for (const m of text.matchAll(/^URL: (\S+)$/gm)) turn.knownUrls.add(normalizeLink(m[1]));
+      // Each search numbers its pages [1], [2]…: renumber them across the whole answer, so a
+      // citation like [5] means one page, which the window shows as a link
+      text = text.replace(/^--- \[\d+\] (.*) ---\nURL: (\S+)$/gm, (line, heading, url) => {
+        const n = addWebSource(turn, heading.replace(/\s+\([^()]*\)$/, ''), url, onStatus);
+        return `--- [${n}] ${heading} ---\nURL: ${url}`;
+      });
       turn.searched = true;
       return text;
     }
@@ -455,7 +477,11 @@ async function executeTool(toolName, rawArgs, onStatus = () => {}, workspaceDir 
     onStatus({ icon: '📄', text: `Reading ${url.slice(0, 70)}…` });
     const page = await fetchPageTool(url, onStatus, { signal: turn.signal });
     turn.searched = true;
-    return typeof page === 'string' ? page : JSON.stringify(page);
+    const pageText = typeof page === 'string' ? page : JSON.stringify(page);
+    const read = /^Page: (.*)\nURL: (\S+)/.exec(pageText);
+    if (!read) return pageText; // an error: nothing to cite
+    const n = addWebSource(turn, read[1].replace(/\s+\([^()]*\)$/, ''), read[2], onStatus);
+    return `[Web source [${n}]: cite this page as [${n}]]\n${pageText}`;
   }
 
   // System tools
@@ -866,7 +892,7 @@ async function generate(
   }
   if (loopResult.answeredBy && text && text.trim()) {
     const first = loopResult.answeredBy.skipped[0];
-    const why = `${cloud.modelLabel(first.name)} ${cloud.unavailableReason(first.kind)}`;
+    const why = `${cloud.modelLabel(first.name)} ${cloud.unavailableReason(first.kind)}${first.says ? ` (Google: “${first.says}”)` : ''}`;
     const note = `\n\n_Answered by ${cloud.modelLabel(answeredBy)}: ${why}._`;
     text += note;
     onToken(note);
@@ -900,13 +926,15 @@ async function generate(
           return message;
         }
         cloud.markUnavailable(name, info);
-        skipped.push({ name, kind: info.kind });
+        skipped.push({ name, kind: info.kind, says: cloud.providerSays(err) });
         const next = candidates[i + 1];
         onStatus({ type: 'reset' });
         onStatus({
           icon: '🔁',
-          text: `${cloud.modelLabel(name)} ${cloud.unavailableReason(info.kind)}${next ? ` — trying ${cloud.modelLabel(next)}…` : '.'}`
+          text: `${cloud.modelLabel(name)} ${cloud.unavailableReason(info.kind)}${next ? ` — trying ${cloud.modelLabel(next)}…` : '.'}` +
+            ` (Google: ${cloud.providerSays(err)})` // the exact reason, to check against the usage page
         });
+        console.warn(`[cloud] ${name} set aside (${info.kind}):`, cloud.providerSays(err));
       }
     }
     const message = `All your ${cloud.providerName(cloud.providerOf(modelName))} models have reached their limits for now. Try again later, or choose another model in Settings.`;
@@ -919,7 +947,8 @@ async function generate(
     const instruction = (canSearch
       ? [
         '[Search is on: for facts that change over time (prices, news, versions, who holds a role…) or that you are unsure of, search the web before answering, ' +
-          'and say which source and date your facts come from. Questions only about the user\'s own chats or files need no search.]',
+          'and say which source and date your facts come from. Cite a web page by its number in square brackets, like [3] or [2, 5]: ' +
+          'the user sees each number as a link to that page. Questions only about the user\'s own chats or files need no search.]',
         links.length ? `[The user linked ${links.join(', ')}: open ${links.length > 1 ? 'them' : 'it'} before answering.]` : null
       ]
       : [
@@ -946,10 +975,8 @@ async function generate(
         messages: toModelMessages(allMessages.filter((m) => m.role !== 'system'))
       };
     };
-    // Gemini 3+: Google Search and URL reading; other models that may search: Athar's search tool
-    const webFor = (useModel, withTools) => (!canSearch || !withTools ? null
-      : cloud.canUseGoogleSearch(useModel) ? { googleTools: cloud.googleTools() } : { tools: true });
-    const runOnce = (withTools, useModel = modelName) => {
+    // Search on: Athar's own web search for every model (Gemini included); the model reads and analyses the results
+    const run = (withTools, useModel = modelName) => {
       const { systemContent, messages } = prepare(withTools);
       return runAgentLoop({
         modelName: useModel,
@@ -961,7 +988,7 @@ async function generate(
         useTools: withTools,
         executeTool: (tName, rArgs, oStatus, wsDir, reqPerm, model, uText) =>
           executeTool(tName, rArgs, oStatus, wsDir, reqPerm, model, uText, sessionId, turn),
-        web: webFor(useModel, withTools),
+        web: canSearch && withTools ? { tools: true } : null,
         onToken,
         onStatus,
         onRequestPermission,
@@ -972,19 +999,6 @@ async function generate(
         maxRetries: cloud.isCloudModel(useModel) ? 1 : undefined,
         needsWorkspaceRead: withTools && isProjectQuestion
       });
-    };
-    // Google refused its search next to Athar's tools: this model uses Athar's search tool instead
-    const run = async (withTools, useModel = modelName) => {
-      const usesGoogle = Boolean((webFor(useModel, withTools) || {}).googleTools);
-      try {
-        return await runOnce(withTools, useModel);
-      } catch (err) {
-        if (!usesGoogle || !cloud.isGoogleToolsRefusal(err) || (options.signal && options.signal.aborted)) throw err;
-        cloud.stopGoogleSearch(useModel);
-        onStatus({ type: 'reset' });
-        onStatus({ icon: '🔁', text: `${cloud.modelLabel(useModel)} can't use Google Search here — searching with Athar's search instead…` });
-        return runOnce(withTools, useModel);
-      }
     };
 
     onStatus({ icon: '🧠', text: 'Thinking & synthesizing answer…' });

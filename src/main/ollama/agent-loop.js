@@ -77,10 +77,8 @@ function buildToolSet({ executeTool, onStatus, workspaceDir, onRequestPermission
   };
 
   // The web: only for capable models (14B+ local, Gemini), and only while the user has Search on.
-  // web.tools: Athar's own search (DuckDuckGo + reading pages); web.googleTools: Gemini 3+'s Google Search and URL reading.
-  if (web && web.googleTools) {
-    Object.assign(tools, web.googleTools);
-  } else if (web && web.tools) {
+  // Athar's own search (DuckDuckGo + reading pages), for every model: the model only reads and analyses the results.
+  if (web && web.tools) {
     Object.assign(tools, {
       web_search: def('web_search',
         'Search the internet for current facts, news, prices, versions, people and events. Search for the subject in a few words, with names instead of "it"/"this".',
@@ -283,7 +281,7 @@ async function runAgentLoop({
   progressLogSoFar = [],      // "tool → result" recap across retries, fed back to the model
   abortSignal = undefined,    // the Stop button
   maxRetries = undefined,     // the SDK's own retries of a failed request (default: 2)
-  web = null                  // { tools } or { googleTools }: web access this turn (see buildToolSet)
+  web = null                  // { tools: true }: Athar's web search this turn (see buildToolSet)
 }) {
   const tools = useTools ? buildToolSet({ executeTool, onStatus, workspaceDir, onRequestPermission, modelName, userText, web }) : {};
   const toolNames = Object.keys(tools);
@@ -374,10 +372,13 @@ async function runAgentLoop({
   } catch (err) {
     // Replace the SDK's generic "No output generated" with the actual cause.
     if (streamError) {
-      const cause = streamError.responseBody || streamError.message || String(streamError);
+      // After its own retries the SDK wraps the provider's error ("Failed after 2 attempts…"):
+      // the provider's reply (which limit, or none) is in the last attempt's error
+      const source = streamError.lastError || streamError;
+      const cause = source.responseBody || source.message || streamError.message || String(streamError);
       const error = new Error(typeof cause === 'string' ? cause.replace(/^\{"error":"(.*)"\}$/, '$1') : String(cause));
       // The HTTP status stays with it: a cloud model's 429 (limit reached) or 404 (retired) switches to another model
-      error.status = streamError.statusCode || streamError.status;
+      error.status = source.statusCode || source.status || streamError.statusCode || streamError.status;
       throw error;
     }
     throw err;

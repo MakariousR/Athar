@@ -339,8 +339,10 @@ function renderCapCard(modelName, containerEl) {
   containerEl.classList.remove('hidden');
 }
 
-const SOURCE_LABELS = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', app: 'This app', unknown: 'Imported' };
-const SOURCE_COLORS = { chatgpt: '#10a37f', claude: '#cc785c', gemini: '#4285f4', app: '#ab68ff', unknown: '#6c8cff' };
+const SOURCE_LABELS = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', 'claude-code': 'Claude Code', codex: 'Codex', app: 'This app', unknown: 'Imported' };
+const SOURCE_COLORS = { chatgpt: '#10a37f', claude: '#cc785c', gemini: '#4285f4', 'claude-code': '#e8b04a', codex: '#c3cad6', app: '#ab68ff', unknown: '#6c8cff' };
+// Sources that come from live sync, not from an export file
+const SYNCED_SOURCES = new Set(['claude-code', 'codex']);
 
 // ── Stable IPC listeners ──────────────────────────────────────────────────────
 
@@ -363,7 +365,7 @@ function scheduleRender() {
   requestAnimationFrame(() => {
     renderScheduled = false;
     if (liveRun && liveRun.textEl) {
-      liveRun.textEl.innerHTML = renderMarkdown(stripCitations(liveRun.text));
+      renderAnswerInto(liveRun.textEl, liveRun.text, liveRun.webSources);
       scrollToBottom();
     }
   });
@@ -379,7 +381,7 @@ function mountLiveRun() {
   for (const step of liveRun.steps) addThoughtStep(bubble, step);
   if (liveRun.progress) addThoughtStep(bubble, liveRun.progress);
   if (liveRun.text) {
-    textEl.innerHTML = renderMarkdown(stripCitations(liveRun.text));
+    renderAnswerInto(textEl, liveRun.text, liveRun.webSources);
     if (liveRun.sources) { renderSourceChips(bubble, liveRun.sources); liveRun.sourcesShown = true; }
   } else {
     bubble.classList.add('typing-indicator');
@@ -422,6 +424,12 @@ window.api.onChatStatus(({ sessionId, status }) => {
   if (info.type === 'reset') {
     liveRun.text = '';
     if (liveRun.textEl) liveRun.textEl.innerHTML = '';
+    return;
+  }
+  // The pages this answer may cite as [1], [2]…: links once the text cites them
+  if (info.type === 'web-sources') {
+    liveRun.webSources = info.sources || [];
+    if (liveRun.textEl && liveRun.text) scheduleRender();
     return;
   }
   if (info.type === 'progress') liveRun.progress = info;
@@ -539,7 +547,7 @@ function saveSetupMode(mode) { try { localStorage.setItem(SETUP_MODE_KEY, mode);
 // Cloud providers offered at setup. Add one here (and its panel) to offer it.
 const SETUP_CLOUD_OPTIONS = [
   { id: 'gemini', icon: 'gemini', title: 'Gemini', sub: 'Google',
-    good: 'Answers here in Athar. Free API key from Google; fast, with Google Search.',
+    good: 'Answers here in Athar. Free API key from Google; fast.',
     cost: 'Your questions and the related parts of your memory go to Google. Daily limits on the free plan.' },
   { id: 'claude', icon: 'anthropic', title: 'Claude', sub: 'Anthropic · your Claude plan',
     good: 'Use your Athar memory inside Claude Desktop or Claude Code, with the Claude plan you already have.',
@@ -2203,6 +2211,7 @@ function renderMessages(messages) {
       finishThoughtBox(bubble);
     }
     if (msg.role === 'assistant' && msg.sources && msg.sources.length) renderSourceChips(bubble, msg.sources);
+    if (msg.role === 'assistant' && msg.webSources && msg.webSources.length) renderAnswerInto(textEl, msg.text, msg.webSources);
   }
   mountLiveRun(); // this chat's answer is still being written
   updateEmptyChatState();
@@ -2349,6 +2358,102 @@ function renderSourceChips(bubbleEl, sources) {
   // Append to the message body, not the text element
   const body = bubbleEl.querySelector('.message-body');
   if (body) body.appendChild(wrap);
+}
+
+// ── Web sources: [3] / [2, 5] / [1–4] in an answer → links to the pages it read ──
+const WEB_CITATION_RE = /\[(\d{1,3}(?:\s*[,–-]\s*\d{1,3})*)\]/g;
+
+/** "2, 5" → [2, 5]; "1–4" → [1, 2, 3, 4] */
+function citedNumbers(group) {
+  const out = [];
+  for (const part of group.split(/\s*,\s*/)) {
+    const range = /^(\d+)\s*[–-]\s*(\d+)$/.exec(part);
+    if (range) { for (let n = Number(range[1]); n <= Number(range[2]) && n - Number(range[1]) < 50; n++) out.push(n); }
+    else out.push(Number(part));
+  }
+  return out;
+}
+
+const siteName = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } };
+
+/**
+ * Turns the answer's web citations into small links (outside code), and lists
+ * the cited pages under the answer. Returns the numbers that were cited.
+ */
+function linkWebCitations(textEl, webSources) {
+  if (!textEl || !webSources || !webSources.length) return new Set();
+  const byN = new Map(webSources.map((s) => [s.n, s]));
+  const cited = new Set();
+  const walker = document.createTreeWalker(textEl, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) => (node.parentElement.closest('pre, code, a, .katex') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
+  });
+  const nodes = [];
+  while (walker.nextNode()) if (/\[\d/.test(walker.currentNode.nodeValue)) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const text = node.nodeValue;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const m of text.matchAll(WEB_CITATION_RE)) {
+      const nums = citedNumbers(m[1]);
+      if (!nums.length || !nums.every((n) => byN.has(n))) continue; // not a citation of these pages: leave it as written
+      frag.appendChild(document.createTextNode(text.slice(last, m.index).replace(/[ \t]+$/, '')));
+      const sup = document.createElement('sup');
+      sup.className = 'web-cite';
+      nums.forEach((n) => {
+        const s = byN.get(n);
+        cited.add(n);
+        const a = document.createElement('a');
+        a.href = s.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = String(n);
+        a.title = `${s.title} · ${siteName(s.url)}`;
+        sup.appendChild(a);
+      });
+      frag.appendChild(sup);
+      last = m.index + m[0].length;
+    }
+    if (last === 0) continue;
+    frag.appendChild(document.createTextNode(text.slice(last)));
+    node.replaceWith(frag);
+  }
+  return cited;
+}
+
+/** The pages under an answer: the ones it cited, by number (or every page read, if it cited none). */
+function renderWebSources(bubbleEl, webSources, cited) {
+  const body = bubbleEl && bubbleEl.querySelector('.message-body');
+  if (!body) return;
+  const existing = body.querySelector('.web-sources');
+  if (existing) existing.remove();
+  if (!webSources || !webSources.length) return;
+  const shown = cited && cited.size ? webSources.filter((s) => cited.has(s.n)) : webSources;
+  const wrap = document.createElement('div');
+  wrap.className = 'web-sources';
+  const label = document.createElement('span');
+  label.className = 'source-chips-label';
+  label.textContent = cited && cited.size ? 'Sources' : 'Pages read';
+  wrap.appendChild(label);
+  for (const s of shown) {
+    const a = document.createElement('a');
+    a.className = 'web-source';
+    a.href = s.url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.title = s.url;
+    a.innerHTML = `<span class="web-source-n">${s.n}</span><span class="web-source-title"></span><span class="web-source-site"></span>`;
+    a.querySelector('.web-source-title').textContent = s.title;
+    a.querySelector('.web-source-site').textContent = siteName(s.url);
+    wrap.appendChild(a);
+  }
+  body.appendChild(wrap);
+}
+
+/** An assistant answer: markdown, memory citations hidden, web citations as links, its sources listed. */
+function renderAnswerInto(textEl, text, webSources) {
+  textEl.innerHTML = renderMarkdown(stripCitations(text));
+  const cited = linkWebCitations(textEl, webSources);
+  renderWebSources(textEl.closest('.message'), webSources, cited);
 }
 
 function escapeHtml(str) {
@@ -2529,7 +2634,8 @@ async function sendMessage() {
     // appended warning, a recovered tool result, "Stopped."), so it replaces them.
     const bubble = run.bubble;
     const textEl = run.textEl;
-    textEl.innerHTML = renderMarkdown(stripCitations(result.success && typeof result.reply === 'string' ? result.reply : run.text));
+    renderAnswerInto(textEl, result.success && typeof result.reply === 'string' ? result.reply : run.text,
+      (result.success && result.webSources) || run.webSources);
     bubble.classList.remove('typing-indicator');
     if (result.success && result.stopped) addThoughtStep(bubble, { text: 'Stopped by you.' });
     finishThoughtBox(bubble);
@@ -2725,7 +2831,7 @@ function renderMemorySummary() {
     const pill = document.createElement('span');
     pill.className = 'memory-source-pill';
     pill.style.borderColor = SOURCE_COLORS[source] || SOURCE_COLORS.unknown;
-    const imported = info.lastImport ? ` · imported ${info.lastImport.slice(0, 10)}` : '';
+    const imported = info.lastImport ? ` · ${SYNCED_SOURCES.has(source) ? 'synced' : 'imported'} ${info.lastImport.slice(0, 10)}` : '';
     pill.innerHTML = `
       <span style="color:${SOURCE_COLORS[source] || SOURCE_COLORS.unknown};font-weight:600">${escapeHtml(SOURCE_LABELS[source] || info.name || source)}</span>
       <span class="pill-meta">${info.count.toLocaleString()} conversation${info.count === 1 ? '' : 's'}${escapeHtml(imported)}</span>`;
@@ -3618,9 +3724,93 @@ async function loadMcpApps(el = mcpAppsEl) {
   try { renderMcpApps(await window.api.mcpStatus(), '', false, el); } catch (err) { renderMcpApps({ success: false, error: err.message }, '', false, el); }
 }
 
+// ── Live sync (main/sync/live-sync.js): coding agents' session logs ─────────
+const syncSourcesEl = document.getElementById('syncSources');
+let syncNote = { source: null, text: '' };
+
+function timeAgo(iso) {
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+function renderSyncSources(st) {
+  if (!syncSourcesEl) return;
+  if (!st || !st.success) {
+    syncSourcesEl.innerHTML = `<p class="gemini-note">${escapeHtml((st && st.error) || 'Couldn\'t check live sync.')}</p>`;
+    return;
+  }
+  syncSourcesEl.innerHTML = '';
+  for (const [source, s] of Object.entries(st.sources)) {
+    const row = document.createElement('div');
+    row.className = 'cloud-provider';
+    const sub = s.enabled
+      ? `${s.conversations.toLocaleString()} session${s.conversations === 1 ? '' : 's'} in memory${s.lastSync ? ` · checked ${timeAgo(s.lastSync)}` : ''}`
+      : s.found ? 'Found on this computer' : 'Not found on this computer';
+    const state = s.enabled ? `<span class="cloud-provider-state">${s.watching ? '● Syncing live' : '✓ On'}</span>` : '';
+    row.innerHTML = `
+      <div class="cloud-provider-head">
+        <span class="mp-icon sync-icon" style="color:${SOURCE_COLORS[source] || SOURCE_COLORS.unknown}" aria-hidden="true">${source === 'codex' ? '◆' : '✳'}</span>
+        <div class="cloud-provider-title"><strong>${escapeHtml(s.name)}</strong><span>${escapeHtml(sub)}</span></div>
+        ${state}
+      </div>
+      <div class="cloud-provider-actions">
+        <span class="sync-folder" title="${escapeHtml(s.folder)}">${escapeHtml(s.folder)}</span>
+        <button class="${s.enabled ? 'text-btn' : 'primary-btn'}" type="button">${s.enabled ? 'Turn off' : 'Turn on'}</button>
+      </div>
+      <p class="gemini-note${s.error || (syncNote.source === source && syncNote.text) ? '' : ' hidden'}${s.error ? '' : ' ok'}">${escapeHtml(s.error || (syncNote.source === source ? syncNote.text : ''))}</p>`;
+    const btn = row.querySelector('button');
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      if (!s.enabled) { btn.textContent = 'Reading sessions…'; syncNote = { source, text: '' }; }
+      // Let the button repaint before the first read (it runs in the main process and can take a few seconds)
+      await new Promise((r) => setTimeout(r, 30));
+      const res = await window.api.syncSet(source, !s.enabled);
+      if (res.success && !s.enabled) {
+        const n = res.sources[source].conversations;
+        syncNote = { source, text: res.sources[source].found
+          ? `On. ${n.toLocaleString()} session${n === 1 ? '' : 's'} in your memory; new ones appear as you work.`
+          : `On. Athar will start syncing when ${s.name} creates its first session.` };
+      }
+      renderSyncSources(res);
+      refreshMemoryAfterSync();
+    });
+    syncSourcesEl.appendChild(row);
+  }
+}
+
+async function loadSyncSources() {
+  try { renderSyncSources(await window.api.syncStatus()); } catch (err) { renderSyncSources({ success: false, error: err.message }); }
+}
+
+/** New or updated synced sessions: counts, the history list and, if it's open, the Memory list. */
+async function refreshMemoryAfterSync() {
+  const stats = await window.api.memoryStats();
+  if (stats.success) { memoryStats = stats; renderMemoryStatus(); }
+  renderHistoryTab();
+  const listShown = !memoryView.classList.contains('hidden') && !memoryListPane.classList.contains('hidden');
+  if (listShown && !memorySearchInput.value.trim() && !memorySelecting) refreshMemoryResults();
+}
+
+window.api.onSyncStatus((st) => {
+  if (!settingsModal.classList.contains('hidden')) renderSyncSources({ success: true, ...st });
+});
+window.api.onSynced((result) => {
+  const changed = (result.added || 0) + (result.updated || 0);
+  if (!changed) return;
+  lastImportNote = `${SOURCE_LABELS[result.source] || result.source}: ${[
+    result.added ? `${result.added} new` : null,
+    result.updated ? `${result.updated} updated` : null
+  ].filter(Boolean).join(', ')} (live sync).`;
+  refreshMemoryAfterSync();
+});
+
 // ── Settings Modal & Sidebar Toggle ──────────────────────────────────────────
 function openSettingsModal() {
   if (settingsModal) settingsModal.classList.remove('hidden');
+  loadSyncSources();
   loadMcpApps();
   loadCompactMemory();
 }

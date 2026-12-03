@@ -92,7 +92,7 @@ function titleMatch(queryTokens, title) {
   return null;
 }
 
-const SOURCE_NAMES = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', app: 'This app', unknown: 'Imported' };
+const SOURCE_NAMES = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', 'claude-code': 'Claude Code', codex: 'Codex', app: 'This app', unknown: 'Imported' };
 
 function toSeconds(t) {
   if (!t) return null;

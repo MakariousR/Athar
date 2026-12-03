@@ -303,6 +303,13 @@ function appendMessage(sessionId, role, text, images = [], documents = [], extra
     }));
   }
   if (Array.isArray(extra.sources) && extra.sources.length > 0) message.sources = extra.sources;
+  // Web pages the answer cites as [1], [2]… ({ n, title, url })
+  if (Array.isArray(extra.webSources) && extra.webSources.length > 0) {
+    message.webSources = extra.webSources
+      .filter((s) => s && Number.isInteger(s.n) && typeof s.url === 'string' && /^https?:\/\//i.test(s.url))
+      .slice(0, 100)
+      .map((s) => ({ n: s.n, title: String(s.title || s.url).slice(0, 200), url: s.url.slice(0, 2000) }));
+  }
   // The "Thought process" steps shown while answering, so they're still there when the chat is reopened
   if (Array.isArray(extra.steps) && extra.steps.length > 0) {
     message.steps = extra.steps.filter((t) => typeof t === 'string' && t.trim()).slice(0, 80).map((t) => t.slice(0, 400));

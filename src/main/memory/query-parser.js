@@ -135,7 +135,10 @@ function parseDateRange(q, now) {
 const SRC_PRE = '(?:(?:in|on|from|with|using|via)\\s+)?';
 const SOURCE_PATTERNS = [
   ['chatgpt', new RegExp(`\\b${SRC_PRE}(?:chat\\s?gpt|gpt-?[345o]\\w*|openai)\\b|(?:(?:في|مع|من)\\s+)?(?:شات|تشات) ?جي ?بي ?تي`, 'g')],
-  ['claude', new RegExp(`\\b${SRC_PRE}claude\\b|(?:(?:في|مع|من)\\s+)?كلود`, 'g')],
+  // Coding agents first: "in Claude Code" is not "in Claude"
+  ['claude-code', new RegExp(`\\b${SRC_PRE}claude[\\s-]?code\\b|(?:(?:في|مع|من)\\s+)?كلود كود`, 'g')],
+  ['codex', new RegExp(`\\b${SRC_PRE}codex(?:\\s+cli)?\\b|(?:(?:في|مع|من)\\s+)?كوديكس`, 'g')],
+  ['claude', new RegExp(`\\b${SRC_PRE}claude\\b(?![\\s-]?code\\b)|(?:(?:في|مع|من)\\s+)?كلود(?! كود)`, 'g')],
   ['gemini', new RegExp(`\\b${SRC_PRE}(?:gemini|bard)\\b|(?:(?:في|مع|من)\\s+)?(?:جيميني|جيمناي|جمناي)`, 'g')],
   ['app', /\b(?:in this app|here in the app|in chat memory|in athar|in-app)\b/g]
 ];

@@ -19,6 +19,24 @@ contextBridge.exposeInMainWorld('api', {
   memoryClearImported: () => ipcRenderer.invoke('memory:clear-imported'),
   memoryAttachToChat: (sessionId, threadId) => ipcRenderer.invoke('memory:attach-to-chat', sessionId, threadId),
 
+  // Live sync from coding agents (Claude Code, Codex) on this computer
+  syncStatus: () => ipcRenderer.invoke('sync:status'),
+  syncSet: (source, on) => ipcRenderer.invoke('sync:set', source, on),
+  onSyncStatus: (cb) => {
+    ipcRenderer.removeAllListeners('sync:status');
+    ipcRenderer.on('sync:status', (_e, status) => cb(status));
+  },
+  onSynced: (cb) => {
+    ipcRenderer.removeAllListeners('sync:synced');
+    ipcRenderer.on('sync:synced', (_e, result) => cb(result));
+  },
+
+  // Wrapped: the year in numbers, and its share image
+  wrapped: (year) => ipcRenderer.invoke('wrapped:get', year),
+  wrappedSaveImage: (dataUrl, year) => ipcRenderer.invoke('wrapped:save-image', dataUrl, year),
+  wrappedCopyImage: (dataUrl) => ipcRenderer.invoke('wrapped:copy-image', dataUrl),
+  wrappedShowFile: (filePath) => ipcRenderer.invoke('wrapped:show-file', filePath),
+
   onMemoryProgress: (cb) => {
     ipcRenderer.removeAllListeners('memory:progress');
     ipcRenderer.on('memory:progress', (_e, stats) => cb(stats));
