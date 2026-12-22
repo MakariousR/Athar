@@ -968,13 +968,20 @@ body {
 .message-text h2,
 .message-text h3,
 .message-text h4 {
-  margin: 12px 0 6px;
+  margin: 14px 0 4px;
   color: var(--text-strong);
   font-weight: 600;
+  line-height: 1.35;
 }
+/* Headings close to the text size (the browser's own h1 is twice as big) */
+.message-text h1 { font-size: 1.25em; }
+.message-text h2 { font-size: 1.15em; }
+.message-text h3 { font-size: 1.06em; }
+.message-text h4, .message-text h5, .message-text h6 { font-size: 1em; }
+.message-text > :first-child { margin-top: 0; }
 
 .message-text p {
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 .message-text p:last-child {
   margin-bottom: 0;
@@ -986,7 +993,7 @@ body {
 }
 
 .message-text li {
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .message-text li > p {
@@ -1658,7 +1665,7 @@ body {
 }
 
 /* Conversation column */
-.message-list { max-width: 780px; padding: 28px 24px 16px; gap: 26px; }
+.message-list { max-width: 760px; padding: 24px 24px 16px; gap: 18px; }
 
 .message,
 .message.user,
@@ -1672,13 +1679,15 @@ body {
 .message.assistant { width: 100%; }
 .message.user { align-self: flex-end; max-width: 78%; }
 .message.user .message-body { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+/* Reading size: questions and answers at 14px, calm line spacing */
 .message.user .message-text {
   background: var(--user-bubble);
-  padding: 10px 16px;
-  border-radius: 20px;
-  line-height: 1.55;
+  padding: 8px 14px;
+  border-radius: 18px;
+  font-size: 14px;
+  line-height: 1.5;
 }
-.message.assistant .message-text { font-size: 15px; line-height: 1.7; color: var(--text-soft); }
+.message.assistant .message-text { font-size: 14px; line-height: 1.6; color: var(--text-soft); }
 
 /* Answer in progress: a soft pulsing dot instead of a block cursor */
 .typing-indicator .message-text::after {
@@ -1865,7 +1874,7 @@ body {
 .tool-command-toggle {
   display: flex; align-items: center; gap: 8px; width: 100%;
   padding: 7px 10px; border: none; background: transparent; color: var(--muted);
-  font: inherit; font-size: 13px; text-align: start; cursor: pointer; border-radius: 10px;
+  font: inherit; font-size: 12.5px; text-align: start; cursor: pointer; border-radius: 10px;
 }
 .tool-command-toggle:hover { background: rgba(var(--ov), 0.05); color: var(--text); }
 .tool-command-toggle .ui-icon { width: 15px; height: 15px; flex-shrink: 0; }
@@ -2142,9 +2151,9 @@ body {
 /* ── Imported chats: code, steps, commands and files ──
    Code blocks: the block itself sets the size and line height (inherited from
    the 15px / 1.7 answer text, every code line was ~26px tall). */
-.message-text pre { font-size: 13px; line-height: 1.55; }
+.message-text pre { font-size: 12.5px; line-height: 1.5; }
 .message-text pre code { font-size: inherit; line-height: inherit; }
-.code-block { margin: 10px 0; border-radius: 12px; background: var(--code-bg); overflow: hidden; max-width: 100%; }
+.code-block { margin: 8px 0; border-radius: 12px; background: var(--code-bg); overflow: hidden; max-width: 100%; }
 .code-block pre { margin: 0; border-radius: 0; background: none; padding: 10px 14px 12px; }
 .code-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -2166,7 +2175,7 @@ body {
 .tool-step {
   display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0;
   padding: 4px 10px; border: none; border-radius: 8px; background: transparent;
-  color: var(--muted); font: inherit; font-size: 13px; line-height: 1.5; text-align: start; cursor: pointer;
+  color: var(--muted); font: inherit; font-size: 12.5px; line-height: 1.45; text-align: start; cursor: pointer;
 }
 .tool-step:hover { background: rgba(var(--ov), 0.04); color: var(--text-soft); }
 .tool-step .ui-icon { width: 14px; height: 14px; flex-shrink: 0; opacity: 0.8; }
@@ -2175,8 +2184,8 @@ body {
 .tool-step.mono .tool-step-text { font-family: Consolas, 'Cascadia Code', monospace; font-size: 12.5px; direction: ltr; unicode-bidi: isolate; }
 
 /* Tables: as wide as their content, compact rows */
-.message-text table { width: auto; max-width: 100%; font-size: 13.5px; line-height: 1.45; margin: 10px 0; }
-.message-text th, .message-text td { padding: 6px 12px; vertical-align: top; }
+.message-text table { width: auto; max-width: 100%; font-size: 13px; line-height: 1.4; margin: 8px 0; }
+.message-text th, .message-text td { padding: 5px 10px; vertical-align: top; }
 .message-text th { background: rgba(var(--ov), 0.04); }
 
 /* A link to a file on the user's computer: a file reference, not a dead link */
