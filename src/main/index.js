@@ -34,7 +34,7 @@ function createWindow() {
       preload: path.join(__dirname, '..', 'preload', 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false // needed so preload can use webUtils.getPathForFile
+      sandbox: true // the preload only needs contextBridge, ipcRenderer and webUtils, which work sandboxed
     }
   });
 

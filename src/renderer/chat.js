@@ -1709,39 +1709,59 @@ async function renderHistoryTab() {
 
 // ── Message rendering ─────────────────────────────────────────────────────────
 
-// FIX: the model's context can include raw text from attached files and
-// imported chats. If that text contained
-// something like an <img onerror=...> payload or a <script> tag and the
-// model echoed it back verbatim, `marked.parse` would happily pass that
-// straight through and it would execute as live HTML once written via
-// innerHTML below. This is a minimal, dependency-free scrub — strip
-// <script>/<style> tags, on* event-handler attributes, and javascript:
-// URLs — applied to the rendered HTML right before it's inserted into the
-// DOM. It's not a full sanitizer; if a proper one (e.g. DOMPurify) is
-// available in the app bundle already, prefer wiring that in instead.
-function sanitizeHtml(html) {
-  const container = document.createElement('div');
-  container.innerHTML = html;
+// Markdown from imported chats, synced agent sessions and model answers is
+// untrusted: it can carry raw HTML. Only these tags and attributes are kept, so
+// nothing can run, submit a form, or draw over the app (no style or class,
+// except a code block's language). The page's security policy is a second guard.
+const SAFE_TAGS = new Set(['a', 'abbr', 'b', 'blockquote', 'br', 'caption', 'code', 'dd', 'del', 'details', 'div', 'dl', 'dt', 'em',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'img', 'input', 'ins', 'kbd', 'li', 'mark', 'ol', 'p', 'pre', 'q', 's', 'samp',
+  'small', 'span', 'strike', 'strong', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul']);
+// Removed with everything inside them; any other unknown tag is replaced by its contents
+const DROP_TAGS = new Set(['script', 'style', 'template', 'iframe', 'frame', 'frameset', 'object', 'embed', 'noscript', 'noembed',
+  'textarea', 'select', 'option', 'title', 'head', 'meta', 'link', 'base', 'svg', 'math', 'canvas', 'audio', 'video', 'applet']);
+const SAFE_ATTRS = {
+  '*': ['title', 'dir'],
+  a: ['href'],
+  img: ['src', 'alt', 'width', 'height'],
+  ol: ['start'],
+  td: ['align', 'colspan', 'rowspan'],
+  th: ['align', 'colspan', 'rowspan'],
+  details: ['open'],
+  input: ['type', 'checked', 'disabled']
+};
 
-  const walk = (node) => {
-    for (const el of Array.from(node.querySelectorAll('*'))) {
+function safeUrl(tag, value) {
+  const v = String(value || '').replace(/[\u0000-\u0020\u007f-\u009f]/g, '').toLowerCase();
+  if (tag === 'img') return /^(https?:|data:image\/(png|jpe?g|gif|webp|bmp|svg\+xml)[;,])/.test(v);
+  return /^(https?:|mailto:|#)/.test(v);
+}
+
+function sanitizeHtml(html) {
+  // A <template> parses without loading or running anything
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const clean = (parent) => {
+    for (const el of Array.from(parent.children)) {
       const tag = el.tagName.toLowerCase();
-      if (tag === 'script' || tag === 'style' || tag === 'iframe' || tag === 'object' || tag === 'embed') {
-        el.remove();
+      if (DROP_TAGS.has(tag)) { el.remove(); continue; }
+      clean(el);
+      if (!SAFE_TAGS.has(tag) || (tag === 'input' && String(el.getAttribute('type')).toLowerCase() !== 'checkbox')) {
+        el.replaceWith(...el.childNodes); // keep the text, lose the element
         continue;
       }
       for (const attr of Array.from(el.attributes)) {
         const name = attr.name.toLowerCase();
-        const value = attr.value.trim().toLowerCase();
-        if (name.startsWith('on')) el.removeAttribute(attr.name);
-        if ((name === 'href' || name === 'src') && value.startsWith('javascript:')) {
-          el.removeAttribute(attr.name);
-        }
+        const allowed = SAFE_ATTRS['*'].includes(name) || (SAFE_ATTRS[tag] || []).includes(name) ||
+          (tag === 'code' && name === 'class' && /^language-[\w+#.-]+$/.test(attr.value)); // a code block's language
+        if (!allowed || ((name === 'href' || name === 'src') && !safeUrl(tag, attr.value))) el.removeAttribute(attr.name);
       }
+      if (tag === 'input') el.setAttribute('disabled', ''); // a task-list box: shown, never typed into
     }
   };
-  walk(container);
-  return container.innerHTML;
+  clean(template.content);
+  const out = document.createElement('div');
+  out.appendChild(template.content);
+  return out.innerHTML;
 }
 
 // The model cites memories as [M1], [M2, M3]… The main process uses those to
@@ -1834,7 +1854,8 @@ function renderMarkdown(text) {
     .replace(/(\n\s*){3,}/g, '\n\n'); // Never allow more than 2 consecutive newlines anywhere
   if (window.marked) {
     const { text: withoutMath, maths } = extractMath(cleaned);
-    return sanitizeHtml(restoreMath(window.marked.parse(withoutMath, { breaks: true, gfm: true }), maths));
+    // Formulas go in after cleaning: KaTeX's own markup (styles, svg) is generated, not user text
+    return restoreMath(sanitizeHtml(window.marked.parse(withoutMath, { breaks: true, gfm: true })), maths);
   }
   const d = document.createElement('div');
   d.textContent = cleaned;
@@ -3020,25 +3041,27 @@ function viewerContent(text, lang, mode) {
     return div;
   }
   if (mode === 'preview' && kind === 'html') {
-    // In its own shadow root, so the page's styles stay inside it. Nothing runs: scripts, frames,
-    // event handlers and javascript: links are removed (and the app's security policy blocks outside files)
+    // In its own shadow root, so the page's styles stay inside it, and in a box (contain: paint)
+    // that nothing in it can draw outside of. Nothing runs: scripts, frames, forms, event
+    // handlers and javascript: links are removed, and the app's security policy blocks the rest
     const host = document.createElement('div');
     host.className = 'content-preview-html';
     const doc = new DOMParser().parseFromString(text, 'text/html');
-    for (const el of doc.querySelectorAll('script, iframe, frame, object, embed, link, meta, base, form')) el.remove();
+    for (const el of doc.querySelectorAll('script, iframe, frame, object, embed, link, meta, base, form, input, button, textarea, select')) el.remove();
     for (const el of doc.querySelectorAll('*')) {
       for (const attr of [...el.attributes]) {
         const name = attr.name.toLowerCase();
         if (name.startsWith('on') || (/^(href|src|action|formaction|xlink:href)$/.test(name) && /^\s*javascript:/i.test(attr.value))) el.removeAttribute(attr.name);
       }
     }
-    const styles = [...doc.querySelectorAll('style')].map((s) => s.outerHTML).join('');
     const page = document.createElement('div');
     page.className = 'page';
-    page.innerHTML = styles + doc.body.innerHTML;
+    // The cleaned nodes themselves, not their HTML parsed again (which can turn cleaned markup back into something else)
+    for (const s of doc.querySelectorAll('style')) page.appendChild(document.adoptNode(s));
+    page.append(...Array.from(doc.body.childNodes).map((n) => document.adoptNode(n)));
     for (const attr of doc.body.attributes) if (attr.name === 'style') page.setAttribute('style', attr.value);
     const root = host.attachShadow({ mode: 'open' });
-    root.innerHTML = '<style>:host{display:block;background:#fff;color:#111;min-height:100%;font-family:system-ui,sans-serif}.page{padding:16px;min-height:100%;box-sizing:border-box}</style>';
+    root.innerHTML = '<style>:host{display:block;contain:paint;overflow:hidden;position:relative;background:#fff;color:#111;min-height:100%;font-family:system-ui,sans-serif}.page{padding:16px;min-height:100%;box-sizing:border-box}</style>';
     root.appendChild(page);
     return host;
   }

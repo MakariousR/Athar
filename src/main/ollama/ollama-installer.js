@@ -21,7 +21,8 @@ const { serverEnv } = require('./ollama-config');
 
 const SETUP_URL = 'https://ollama.com/download/OllamaSetup.exe';
 const DOWNLOAD_PAGE = 'https://ollama.com/download';
-const SIGNER_RE = /\bO=Ollama Inc\.(,|$)/;
+// The certificate's organisation field, exactly ("CN=…, O=Ollama Inc., L=…"): not text that merely contains it
+const SIGNER_RE = /(?:^|, )O=Ollama Inc\.(?:, |$)/;
 const EXTRA_SPACE_NEEDED = 3 * 1024 ** 3; // installed files + first model download headroom
 const INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
 
