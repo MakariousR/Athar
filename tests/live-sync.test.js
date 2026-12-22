@@ -170,6 +170,19 @@ test('a session that continues is updated; an unchanged one is not read again', 
   assert.strictEqual(memory.getThread(`claude-code:${SID}`).messages.length, 4);
 });
 
+test('turning a source on indexes it at full speed; a session that goes on later does not jump the queue', () => {
+  const { memory, file, make } = setup();
+  const calls = [];
+  const importThreads = memory.importThreads.bind(memory);
+  memory.importThreads = (threads, source, opts) => { calls.push(Boolean(opts && opts.urgent)); return importThreads(threads, source, opts); };
+  const sync = make();
+  sync.setEnabled('claude-code', true);
+  touch(file, claudeCodeLog({ extraTurn: true }));
+  sync.scan('claude-code');
+  sync.stop();
+  assert.deepStrictEqual(calls, [true, false]);
+});
+
 test('the setting and what was read survive a restart', () => {
   const { make } = setup();
   const first = make();

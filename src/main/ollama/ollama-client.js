@@ -158,9 +158,11 @@ async function deleteModel(modelName) {
 // the search model onto the card pushes the chat model off it, and loading the
 // chat model again can take minutes when the computer's memory is short
 // (measured: 72 s to load qwen2.5:7b plus 58 s for its first prompt, against 15 s
-// for the whole answer with the model already loaded). So the backlog uses the
-// card only while the user isn't chatting (no message for CHAT_IDLE_MS); while
-// they are, it goes on the CPU and the chat model keeps the card.
+// for the whole answer with the model already loaded). So a backlog the user just
+// asked for (an import, live sync turned on: `urgent`) uses the card right away,
+// at the cost of one slower answer; any other backlog (new passages from sessions
+// still going on) uses it only while the user isn't chatting (no message for
+// CHAT_IDLE_MS), and otherwise goes on the CPU so the chat model keeps the card.
 //
 // Everything is sent to one place explicitly: left to Ollama, a small batch could
 // load the search model onto the card again and bring the swapping back (seen in
@@ -174,7 +176,7 @@ function chattingRecently(now = Date.now()) {
   return now - lastChatAt < CHAT_IDLE_MS;
 }
 
-async function placement({ query, bulk }) {
+async function placement({ query, bulk, urgent = false }) {
   if (sharedCard === null) {
     try {
       const { gpu } = await getHardware();
@@ -182,7 +184,7 @@ async function placement({ query, bulk }) {
     } catch { sharedCard = false; }
   }
   if (!sharedCard) return {};
-  const onCard = bulk && !query && !chattingRecently();
+  const onCard = bulk && !query && (urgent || !chattingRecently());
   return { options: { num_gpu: onCard ? 999 : 0 } }; // every layer on the card : the CPU
 }
 
@@ -190,14 +192,15 @@ async function placement({ query, bulk }) {
  * Embeds several texts in ONE request (Ollama /api/embed). Much faster than
  * one request per text when indexing thousands of memory passages.
  * { query: true } for a search query (one short text, while the user waits);
- * { bulk: true } for a big indexing backlog; { signal } to cancel it.
+ * { bulk: true } for a big indexing backlog, { urgent: true } if the user just
+ * asked for it (an import); { signal } to cancel it.
  */
-async function embedTexts(texts, { query = false, bulk = false, signal = undefined } = {}) {
+async function embedTexts(texts, { query = false, bulk = false, urgent = false, signal = undefined } = {}) {
   if (!texts || texts.length === 0) return [];
   const res = await fetch(`${OLLAMA_BASE}/api/embed`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: EMBED_MODEL, input: texts, keep_alive: KEEP_ALIVE, truncate: true, ...(await placement({ query, bulk })) }),
+    body: JSON.stringify({ model: EMBED_MODEL, input: texts, keep_alive: KEEP_ALIVE, truncate: true, ...(await placement({ query, bulk, urgent })) }),
     ...(signal ? { signal } : {})
   });
   if (!res.ok) {

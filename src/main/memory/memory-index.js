@@ -227,8 +227,10 @@ class MemoryIndex extends EventEmitter {
   /**
    * Adds/updates imported conversations. Re-importing the same export is a
    * no-op; a newer export only updates conversations that changed.
+   * { urgent: true }: the user asked for this (an import, live sync turned on),
+   * so its passages are indexed at full speed even while they're chatting.
    */
-  importThreads(parsedThreads, source) {
+  importThreads(parsedThreads, source, { urgent = false } = {}) {
     this.load();
     let added = 0;
     let updated = 0;
@@ -245,6 +247,7 @@ class MemoryIndex extends EventEmitter {
     this.sources[src] = { lastImport: new Date().toISOString() };
     this.saveThreads();
     this.rebuild('imported');
+    if (urgent && added + updated > 0) this.urgent = true; // until the backlog is indexed
     this.scheduleEmbedding();
     this.emitProgress();
     return { source: src, added, updated, unchanged, total: this.countBySource()[src] || 0 };
@@ -380,7 +383,7 @@ class MemoryIndex extends EventEmitter {
         if (batch.length === 0) continue;
         this.embedAbort = new AbortController();
         try {
-          const embeddings = await this.embedTexts(batch.map((c) => c.embedText), { bulk, signal: this.embedAbort.signal });
+          const embeddings = await this.embedTexts(batch.map((c) => c.embedText), { bulk, urgent: Boolean(this.urgent), signal: this.embedAbort.signal });
           if (this.embedAbort.signal.aborted) break outer; // paused while it ran: picked up again on resume
           batch.forEach((c, j) => this.vectors.set(c.key, embeddings[j]));
           this.embedError = null;
@@ -396,6 +399,7 @@ class MemoryIndex extends EventEmitter {
       }
       pending = this.pendingChunks();
     }
+    if (pending.length === 0) this.urgent = false; // done: later passages (a session still going on) wait their turn
     this.embedAbort = null;
     this.saveVectors();
     this.emitProgress();

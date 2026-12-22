@@ -334,7 +334,7 @@ function registerIpcHandlers() {
       const threads = parseAnyExport(filePath);
       if (threads.length === 0) return { success: false, error: 'No conversations found in this file.' };
       const source = threads[0].source || 'unknown';
-      const result = memory.importThreads(threads, source);
+      const result = memory.importThreads(threads, source, { urgent: true }); // indexed at full speed: the user is waiting for it
       return { success: true, ...result, skippedEmpty: threads.skippedEmpty || 0 };
     } catch (err) {
       return { success: false, error: err.message };

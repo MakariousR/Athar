@@ -141,7 +141,7 @@ class LiveSync extends EventEmitter {
     this.state.enabled[source] = true;
     if (save) this.save();
     this.watch(source);
-    this.scan(source);
+    this.scan(source, { urgent: true }); // turned on just now: index it at full speed (see importThreads)
     return this.status();
   }
 
@@ -227,15 +227,15 @@ class LiveSync extends EventEmitter {
   // ─── Reading ───────────────────────────────────────────────────────────────
 
   /** Reads every session file of a source that's new or changed since it was last read. */
-  scan(source) {
+  scan(source, { urgent = false } = {}) {
     const def = this.defs[source];
     if (!def || !this.state.enabled[source]) return null;
     if (!this.watchers.has(source)) this.watch(source); // the folder may exist now
-    return this.syncFiles(source, listSessionFiles(def));
+    return this.syncFiles(source, listSessionFiles(def), { urgent });
   }
 
   /** Reads the given files (relative paths) if they changed, and imports their conversations in one go. */
-  syncFiles(source, files) {
+  syncFiles(source, files, { urgent = false } = {}) {
     const def = this.defs[source];
     if (!this.state.enabled[source]) return null;
     // Synchronous from start to finish, so two syncs never overlap
@@ -263,7 +263,7 @@ class LiveSync extends EventEmitter {
       }
       let result = null;
       if (threads.length) {
-        result = this.memory.importThreads(threads, source);
+        result = this.memory.importThreads(threads, source, { urgent });
         this.emit('synced', { source, ...result });
       }
       this.state.lastSync[source] = new Date().toISOString();
