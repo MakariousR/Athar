@@ -151,13 +151,28 @@ async function deleteModel(modelName) {
 // message: measured on a 6 GB laptop card with qwen2.5:7b, ~4 s reloading bge-m3
 // plus ~7 s reloading the chat model per message (19.5 s → 8–11 s per answer).
 // A query takes ~50 ms on the CPU vs ~25 ms on the card, so this costs nothing
-// noticeable. A big indexing backlog (an import, a large file) asks for the card
-// instead: a batch of 32 passages takes ~0.6 s there vs ~13 s on the CPU, which
-// outweighs the one-time ~15 s of moving the models. Everything else (queries,
-// the few passages indexed after each answer) is sent to the CPU explicitly: left
-// to Ollama, a small batch could load the search model onto the card again and
-// bring the swapping back (seen in testing).
+// noticeable.
+//
+// A big indexing backlog (an import, a new synced session) is much faster on the
+// card: a batch of 32 passages takes ~1 s there vs ~45 s on the CPU. But moving
+// the search model onto the card pushes the chat model off it, and loading the
+// chat model again can take minutes when the computer's memory is short
+// (measured: 72 s to load qwen2.5:7b plus 58 s for its first prompt, against 15 s
+// for the whole answer with the model already loaded). So the backlog uses the
+// card only while the user isn't chatting (no message for CHAT_IDLE_MS); while
+// they are, it goes on the CPU and the chat model keeps the card.
+//
+// Everything is sent to one place explicitly: left to Ollama, a small batch could
+// load the search model onto the card again and bring the swapping back (seen in
+// testing), and switching between the two reloads the search model (~5 s).
 let sharedCard = null; // decided once, from the hardware (below SHARED_CARD_GB: model-profile.js)
+const CHAT_IDLE_MS = 10 * 60 * 1000;
+let lastChatAt = 0; // when an answer was last asked for or finished
+
+/** The user is chatting (an answer was asked for or written in the last CHAT_IDLE_MS). */
+function chattingRecently(now = Date.now()) {
+  return now - lastChatAt < CHAT_IDLE_MS;
+}
 
 async function placement({ query, bulk }) {
   if (sharedCard === null) {
@@ -167,21 +182,23 @@ async function placement({ query, bulk }) {
     } catch { sharedCard = false; }
   }
   if (!sharedCard) return {};
-  return { options: { num_gpu: bulk && !query ? 999 : 0 } }; // every layer on the card : the CPU
+  const onCard = bulk && !query && !chattingRecently();
+  return { options: { num_gpu: onCard ? 999 : 0 } }; // every layer on the card : the CPU
 }
 
 /**
  * Embeds several texts in ONE request (Ollama /api/embed). Much faster than
  * one request per text when indexing thousands of memory passages.
  * { query: true } for a search query (one short text, while the user waits);
- * { bulk: true } for a big indexing backlog.
+ * { bulk: true } for a big indexing backlog; { signal } to cancel it.
  */
-async function embedTexts(texts, { query = false, bulk = false } = {}) {
+async function embedTexts(texts, { query = false, bulk = false, signal = undefined } = {}) {
   if (!texts || texts.length === 0) return [];
   const res = await fetch(`${OLLAMA_BASE}/api/embed`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: EMBED_MODEL, input: texts, keep_alive: KEEP_ALIVE, truncate: true, ...(await placement({ query, bulk })) })
+    body: JSON.stringify({ model: EMBED_MODEL, input: texts, keep_alive: KEEP_ALIVE, truncate: true, ...(await placement({ query, bulk })) }),
+    ...(signal ? { signal } : {})
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
@@ -607,7 +624,7 @@ const toolNoticeShown = new Set();
  * @param {{ passages: object[], note?: string }|null} memory  memory search result for this message
  * @param {object} options  { continuation }: a "continue" request; { signal }: the Stop button
  */
-async function generate(
+async function generateAnswer(
   userText,
   memory,
   conversationHistory,
@@ -756,6 +773,16 @@ async function generate(
   }
 }
 
+/** generateAnswer(), noting that the user is chatting: indexing then leaves the graphics card to the chat model (see placement). */
+async function generate(...args) {
+  lastChatAt = Date.now();
+  try {
+    return await generateAnswer(...args);
+  } finally {
+    lastChatAt = Date.now();
+  }
+}
+
 module.exports = {
   DEFAULT_MODEL,
   EMBED_MODEL,
@@ -770,5 +797,6 @@ module.exports = {
   setMemorySearch,
   generate,
   // exported for tests
-  _internals: { executeTool, normalizeToolArgs, buildResourcePreRead, buildMessages }
+  _internals: { executeTool, normalizeToolArgs, buildResourcePreRead, buildMessages, placement, chattingRecently,
+    setLastChatAt: (t) => { lastChatAt = t; }, setSharedCard: (v) => { sharedCard = v; } }
 };

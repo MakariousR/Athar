@@ -359,6 +359,8 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('memory:search', async (event, query, filter = {}) => {
+    // Background indexing waits: on the CPU a batch takes long enough to hold up the search
+    memory.pause();
     try {
       const opts = { limit: filter.limit || 30 };
       if (filter.source) opts.sources = [filter.source];
@@ -375,6 +377,7 @@ function registerIpcHandlers() {
         }
       };
     } catch (err) { return { success: false, error: err.message }; }
+    finally { memory.resume(); }
   });
 
   // "Ask about this conversation": attach a past conversation to a chat as a

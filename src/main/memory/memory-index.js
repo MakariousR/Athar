@@ -341,6 +341,9 @@ class MemoryIndex extends EventEmitter {
   pause() {
     this.pauseCount = (this.pauseCount || 0) + 1;
     this.paused = true;
+    // Stop the batch being indexed now: on the CPU one takes up to ~45 s, and the
+    // question that paused indexing would wait behind it in Ollama's queue.
+    if (this.embedAbort) this.embedAbort.abort();
   }
 
   resume() {
@@ -375,11 +378,14 @@ class MemoryIndex extends EventEmitter {
         if (this.paused) break outer;
         const batch = pending.slice(i, i + EMBED_BATCH).filter((c) => !this.vectors.has(c.key));
         if (batch.length === 0) continue;
+        this.embedAbort = new AbortController();
         try {
-          const embeddings = await this.embedTexts(batch.map((c) => c.embedText), bulk ? { bulk: true } : undefined);
+          const embeddings = await this.embedTexts(batch.map((c) => c.embedText), { bulk, signal: this.embedAbort.signal });
+          if (this.embedAbort.signal.aborted) break outer; // paused while it ran: picked up again on resume
           batch.forEach((c, j) => this.vectors.set(c.key, embeddings[j]));
           this.embedError = null;
         } catch (err) {
+          if (this.embedAbort.signal.aborted) break outer; // paused: not an error
           // Ollama not running / model missing: stop quietly; the next import,
           // chat or app start retries. Keyword search keeps working meanwhile.
           this.embedError = err.message;
@@ -390,6 +396,7 @@ class MemoryIndex extends EventEmitter {
       }
       pending = this.pendingChunks();
     }
+    this.embedAbort = null;
     this.saveVectors();
     this.emitProgress();
   }
