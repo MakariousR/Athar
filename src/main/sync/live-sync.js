@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
  * Live sync: keeps the memory up to date with the session logs coding agents
- * write on this computer (Claude Code, Codex CLI), with no export to request.
+ * write on this computer (Claude Code, Codex CLI, Gemini CLI, Antigravity),
+ * with no export to request.
  *
  * Off until the user turns a source on. Then every session file is read once,
  * the folder is watched, and a session that changes (the user is working in
@@ -19,18 +20,22 @@ const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { atomicWrite } = require('../utils/fs-utils');
-const { parseClaudeCodeSession, parseCodexSession } = require('../parser/agent-log-parser');
+const { parseClaudeCodeSession, parseCodexSession, parseGeminiCliSession, parseAntigravitySession } = require('../parser/agent-log-parser');
 
 const QUIET_MS = 4000;        // read a changed session this long after its last write…
 const MAX_WAIT_MS = 30000;    // …but at least this often while it keeps changing
 const RESCAN_MS = 5 * 60 * 1000;
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
 
+const parts = (rel) => String(rel).split(/[\\/]/);
+
 /**
  * Where each agent keeps its sessions, and which files are sessions.
- * `depth` is the number of path parts below the folder (null: any depth).
+ * `walkInto` (optional) says which folders can hold sessions, so a scan doesn't
+ * go through everything else kept there (Antigravity's scratch and upload folders).
  */
 function sourceDefs({ home = os.homedir(), env = process.env } = {}) {
+  const geminiHome = path.join(home, '.gemini'); // Gemini CLI and Antigravity share it
   return {
     'claude-code': {
       name: 'Claude Code',
@@ -44,6 +49,25 @@ function sourceDefs({ home = os.homedir(), env = process.env } = {}) {
       dir: path.join(env.CODEX_HOME || path.join(home, '.codex'), 'sessions'),
       isSession: (rel) => /(^|[\\/])rollout-[^\\/]*\.jsonl$/.test(rel),
       parse: parseCodexSession
+    },
+    'gemini-cli': {
+      name: 'Gemini CLI',
+      dir: path.join(geminiHome, 'tmp'),
+      // tmp/<project>/chats/session-<time>-<id>.jsonl (.json before); subagents sit one level deeper
+      isSession: (rel) => { const p = parts(rel); return p.length === 3 && p[1] === 'chats' && /^session-.*\.jsonl?$/.test(p[2]); },
+      walkInto: (rel) => { const p = parts(rel); return p.length === 1 || (p.length === 2 && p[1] === 'chats'); },
+      parse: parseGeminiCliSession
+    },
+    antigravity: {
+      name: 'Antigravity',
+      dir: path.join(geminiHome, 'antigravity', 'brain'),
+      // brain/<conversation>/.system_generated/logs/transcript_full.jsonl (transcript.jsonl when there's no full one)
+      isSession: (rel) => {
+        const p = parts(rel);
+        return p.length === 4 && p[1] === '.system_generated' && p[2] === 'logs' && /^transcript(_full)?\.jsonl$/.test(p[3]);
+      },
+      walkInto: (rel) => { const p = parts(rel); return p.length === 1 || (p.length === 2 && p[1] === '.system_generated') || (p.length === 3 && p[2] === 'logs'); },
+      parse: parseAntigravitySession
     }
   };
 }
@@ -56,7 +80,7 @@ function listSessionFiles(def) {
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
       const r = rel ? path.join(rel, e.name) : e.name;
-      if (e.isDirectory()) { if (depth < 6) walk(path.join(dir, e.name), r, depth + 1); }
+      if (e.isDirectory()) { if (depth < 6 && (!def.walkInto || def.walkInto(r))) walk(path.join(dir, e.name), r, depth + 1); }
       else if (e.isFile() && def.isSession(r)) out.push(r);
     }
   };

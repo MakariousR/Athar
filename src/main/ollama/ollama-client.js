@@ -529,7 +529,7 @@ function buildMessages(userText, memory, conversationHistory, sessionId = null, 
 
   const now = new Date();
 
-  let systemContent = `You are Athar, the user's private memory of their AI conversations: chats imported from ChatGPT, Claude and Gemini, sessions with coding agents (Claude Code, Codex), and earlier chats in this app. You help them find, recall and build on what they discussed before.
+  let systemContent = `You are Athar, the user's private memory of their AI conversations: chats imported from ChatGPT, Claude and Gemini, sessions with coding agents (Claude Code, Codex, Gemini CLI, Antigravity), and earlier chats in this app. You help them find, recall and build on what they discussed before.
 
 Today's date is ${now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.
 

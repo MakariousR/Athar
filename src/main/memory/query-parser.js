@@ -138,8 +138,10 @@ const SOURCE_PATTERNS = [
   // Coding agents first: "in Claude Code" is not "in Claude"
   ['claude-code', new RegExp(`\\b${SRC_PRE}claude[\\s-]?code\\b|(?:(?:في|مع|من)\\s+)?كلود كود`, 'g')],
   ['codex', new RegExp(`\\b${SRC_PRE}codex(?:\\s+cli)?\\b|(?:(?:في|مع|من)\\s+)?كوديكس`, 'g')],
+  ['gemini-cli', new RegExp(`\\b${SRC_PRE}gemini[\\s-]?cli\\b|(?:(?:في|مع|من)\\s+)?جيميني سي ال اي`, 'g')],
+  ['antigravity', new RegExp(`\\b${SRC_PRE}(?:google\\s+)?anti[\\s-]?gravity\\b|(?:(?:في|مع|من)\\s+)?أنتي ?جرافيتي`, 'g')],
   ['claude', new RegExp(`\\b${SRC_PRE}claude\\b(?![\\s-]?code\\b)|(?:(?:في|مع|من)\\s+)?كلود(?! كود)`, 'g')],
-  ['gemini', new RegExp(`\\b${SRC_PRE}(?:gemini|bard)\\b|(?:(?:في|مع|من)\\s+)?(?:جيميني|جيمناي|جمناي)`, 'g')],
+  ['gemini', new RegExp(`\\b${SRC_PRE}(?:gemini(?![\\s-]?cli\\b)|bard)\\b|(?:(?:في|مع|من)\\s+)?(?:جيميني|جيمناي|جمناي)`, 'g')],
   ['app', /\b(?:in this app|here in the app|in chat memory|in athar|in-app)\b/g]
 ];
 

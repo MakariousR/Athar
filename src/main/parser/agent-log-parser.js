@@ -6,13 +6,16 @@
  *
  *   Claude Code  ~/.claude/projects/<project>/<session>.jsonl
  *   Codex CLI    ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl
+ *   Gemini CLI   ~/.gemini/tmp/<project>/chats/session-<time>-<id>.jsonl (older: .json)
+ *   Antigravity  ~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript_full.jsonl
  *
- * One JSON object per line. Only what the user typed and what the agent wrote
+ * One JSON object per line (an older Gemini CLI file is one JSON object). Only what the user typed and what the agent wrote
  * back is kept, plus one short line per meaningful action (a command run, a
  * file edited, a web search), so the conversation reads and searches like a
  * chat. Tool output, file contents, system prompts and injected context
  * (<system-reminder>, <environment_context>, AGENTS.md…) are left out.
  */
+const fs = require('fs');
 const path = require('path');
 
 const MAX_TITLE = 80;
@@ -279,4 +282,233 @@ function parseCodexSession(text, filePath = '') {
   };
 }
 
-module.exports = { parseClaudeCodeSession, parseCodexSession, isInjected };
+// ─── Gemini CLI ──────────────────────────────────────────────────────────────
+//
+// A session file is a log of changes, applied in order (Gemini CLI's
+// chatRecordingService): a header with sessionId/projectHash, message records
+// (upserted by id), {"$set": {...}} metadata updates (a `messages` array there
+// replaces all messages), {"$patch": {...}} message edits, removals and
+// reorders, and {"$rewindTo": id} (drops that message and everything after it).
+
+/** The session's metadata and messages after every change in the file. */
+function replayGeminiCliLog(entries) {
+  const meta = {};
+  const messages = new Map(); // id → message, in order
+  const upsert = (m) => { if (m && typeof m.id === 'string') messages.set(m.id, m); }; // an existing id keeps its place
+  const patch = (p) => {
+    const m = p && messages.get(p.id);
+    if (!m) return;
+    if (p.content !== undefined) m.content = p.content;
+    if (Array.isArray(p.toolCalls) && Array.isArray(m.toolCalls)) {
+      for (const tc of p.toolCalls) {
+        const target = m.toolCalls.find((x) => x && tc && x.id === tc.id);
+        if (target && tc.result !== undefined) target.result = tc.result;
+      }
+    }
+  };
+  for (const e of entries) {
+    if (!e || typeof e !== 'object') continue;
+    if (typeof e.$rewindTo === 'string') {
+      const ids = [...messages.keys()];
+      const at = ids.indexOf(e.$rewindTo);
+      if (at < 0) messages.clear(); else for (const id of ids.slice(at)) messages.delete(id);
+    } else if (e.$patch && typeof e.$patch === 'object') {
+      const p = e.$patch;
+      if (typeof p.id === 'string') patch(p);
+      for (const u of p.updates || []) patch(u);
+      for (const id of p.removeIds || []) messages.delete(id);
+      for (const id of p.orderIds || []) {
+        const m = messages.get(id);
+        if (m) { messages.delete(id); messages.set(id, m); }
+      }
+    } else if (typeof e.id === 'string') {
+      upsert(e);
+    } else if (e.$set && typeof e.$set === 'object') {
+      const { messages: all, ...rest } = e.$set;
+      Object.assign(meta, rest);
+      if (Array.isArray(all)) { messages.clear(); all.forEach(upsert); }
+    } else if (typeof e.sessionId === 'string') {
+      const { messages: all, ...rest } = e; // the header, or an older file's whole object
+      Object.assign(meta, rest);
+      if (Array.isArray(all)) all.forEach(upsert);
+    }
+  }
+  return { meta, messages: [...messages.values()] };
+}
+
+/** The text of Gemini content: a string, a part, or a list of parts (thoughts and tool calls left out). */
+function geminiText(content) {
+  if (typeof content === 'string') return content;
+  const parts = Array.isArray(content) ? content : (content && typeof content === 'object' ? [content] : []);
+  return parts.filter((p) => p && typeof p.text === 'string' && !p.thought).map((p) => p.text).join('\n\n');
+}
+
+function geminiCliAction(call) {
+  const args = (call && call.args) || {};
+  switch (call && call.name) {
+    case 'run_shell_command':
+      return args.command ? `${italic('Ran')} ${code(oneLine(args.command, MAX_ACTION))}` : '';
+    case 'write_file':
+      return args.file_path ? italic(`Wrote ${args.file_path}`) : '';
+    case 'replace':
+      return args.file_path ? italic(`Edited ${args.file_path}`) : '';
+    case 'google_web_search':
+      return args.query ? italic(`Searched the web: "${oneLine(args.query, MAX_ACTION)}"`) : '';
+    default:
+      return '';
+  }
+}
+
+/**
+ * Parses one Gemini CLI session file (.jsonl, or an older .json). The id comes
+ * from the project folder and the file name: several sessions can share one
+ * sessionId (seen with "a2a-server").
+ */
+function parseGeminiCliSession(text, filePath = '') {
+  let entries = parseLines(text);
+  if (!entries.some((e) => e && typeof e.sessionId === 'string')) {
+    try { entries = [JSON.parse(text)]; } catch { return null; } // an older file: one JSON object
+  }
+  const { meta, messages: records } = replayGeminiCliLog(entries);
+  if (!meta.sessionId) return null;
+
+  const messages = [];
+  for (const m of records) {
+    const time = toSeconds(m.timestamp);
+    if (m.type === 'user') {
+      const typed = geminiText(m.displayContent !== undefined ? m.displayContent : m.content);
+      if (isInjected(typed)) continue;
+      pushMessage(messages, 'user', stripInjectedBlocks(typed), time);
+    } else if (m.type === 'gemini') {
+      const actions = (Array.isArray(m.toolCalls) ? m.toolCalls : []).map(geminiCliAction).filter(Boolean);
+      pushMessage(messages, 'assistant', [geminiText(m.content), ...actions].filter((t) => t && t.trim()).join('\n\n'), time);
+    } // info, error, warning: the CLI talking, not the conversation
+  }
+  if (!messages.some((m) => m.role === 'user') || !messages.some((m) => m.role === 'assistant')) return null;
+
+  // tmp/<project>/chats/<file>: the folder is the project's name (older versions: a hash)
+  const folder = path.basename(path.dirname(path.dirname(filePath)));
+  const project = folder && !/^[0-9a-f]{40,}$/i.test(folder) ? folder : '';
+  const stem = path.basename(filePath).replace(/\.jsonl?$/, '');
+  return {
+    id: `gemini-cli:${folder || meta.projectHash || 'session'}:${stem || meta.sessionId}`,
+    title: withProject(oneLine(meta.summary || titleFrom(messages), MAX_TITLE), project),
+    source: 'gemini-cli',
+    createTime: toSeconds(meta.startTime) || messages[0].createTime,
+    messages
+  };
+}
+
+// ─── Antigravity ─────────────────────────────────────────────────────────────
+//
+// Google Antigravity keeps one folder per conversation in brain/<id>, with its
+// steps in .system_generated/logs: transcript.jsonl (long texts cut short) and
+// transcript_full.jsonl (whole). Each line is a step: the user's request
+// (USER_INPUT, inside <USER_REQUEST>), the agent's reply and tool calls
+// (PLANNER_RESPONSE), a tool's output (GENERIC) or a system note. The title is
+// in annotations/<id>.pbtxt.
+
+/** A tool argument as Antigravity stores it: JSON-encoded ("\"dir\"" → "dir"). */
+function argValue(v) {
+  if (typeof v !== 'string') return v;
+  try { return JSON.parse(v); } catch { return v; }
+}
+
+function antigravityAction(call) {
+  const args = {};
+  for (const [k, v] of Object.entries((call && call.args) || {})) args[k] = argValue(v);
+  const file = args.TargetFile || args.Path || args.AbsolutePath || args.FilePath;
+  switch (call && call.name) {
+    case 'run_command':
+      return args.CommandLine ? `${italic('Ran')} ${code(oneLine(args.CommandLine, MAX_ACTION))}` : '';
+    case 'write_file':
+    case 'write_to_file':
+      return file ? italic(`${args.Overwrite === true || args.Overwrite === 'true' ? 'Rewrote' : 'Created'} ${file}`) : '';
+    case 'replace_file_content':
+    case 'multi_replace_file_content':
+    case 'edit_file':
+      return file ? italic(`Edited ${file}`) : '';
+    case 'search_web':
+      return args.query || args.Query ? italic(`Searched the web: "${oneLine(args.query || args.Query, MAX_ACTION)}"`) : '';
+    case 'read_url_content':
+      return args.Url || args.url ? italic(`Opened ${args.Url || args.url}`) : '';
+    default:
+      return '';
+  }
+}
+
+/** A protobuf text-format string ("Caf\303\251 \"x\"") as text: escapes are bytes of UTF-8. */
+function pbtxtString(s) {
+  const bytes = [];
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch !== '\\') { bytes.push(...Buffer.from(ch, 'utf8')); continue; }
+    const next = s[++i];
+    if (/[0-7]/.test(next)) {
+      let oct = next;
+      while (oct.length < 3 && /[0-7]/.test(s[i + 1])) oct += s[++i];
+      bytes.push(parseInt(oct, 8));
+    } else if (next === 'x') {
+      const hex = s.slice(i + 1, i + 3).match(/^[0-9a-f]{1,2}/i)[0];
+      bytes.push(parseInt(hex, 16));
+      i += hex.length;
+    } else {
+      bytes.push(({ n: 10, t: 9, r: 13 })[next] || next.charCodeAt(0));
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+/** The conversation's title from Antigravity's annotations/<id>.pbtxt, or null. */
+function antigravityTitle(brainDir, id) {
+  try {
+    const text = fs.readFileSync(path.join(path.dirname(brainDir), 'annotations', `${id}.pbtxt`), 'utf8');
+    const m = text.match(/(?:^|\n)\s*title:\s*"((?:[^"\\]|\\.)*)"/);
+    return m ? pbtxtString(m[1]).trim() || null : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What the user typed: the <USER_REQUEST> part of a request (the rest is metadata the IDE adds). */
+function antigravityRequest(content) {
+  const t = String(content || '');
+  const m = t.match(/<USER_REQUEST>([\s\S]*?)(?:<\/USER_REQUEST>|$)/);
+  return (m ? m[1] : t.replace(/<([A-Z_]+)>[\s\S]*?<\/\1>/g, '')).trim();
+}
+
+/**
+ * Parses one Antigravity transcript. transcript.jsonl is only read when the
+ * conversation has no transcript_full.jsonl, so each conversation is read once, whole.
+ */
+function parseAntigravitySession(text, filePath = '') {
+  const logs = path.dirname(filePath);
+  if (path.basename(filePath) === 'transcript.jsonl' && fs.existsSync(path.join(logs, 'transcript_full.jsonl'))) return null;
+  const convDir = path.dirname(path.dirname(logs)); // brain/<id>
+  const id = path.basename(convDir);
+
+  const messages = [];
+  let firstTime = null;
+  for (const step of parseLines(text)) {
+    if (!step || typeof step !== 'object') continue;
+    const time = toSeconds(step.created_at);
+    if (time && !firstTime) firstTime = time;
+    if (step.type === 'USER_INPUT') {
+      const typed = antigravityRequest(step.content);
+      if (!isInjected(typed)) pushMessage(messages, 'user', stripInjectedBlocks(typed), time);
+    } else if (step.type === 'PLANNER_RESPONSE') {
+      const actions = (Array.isArray(step.tool_calls) ? step.tool_calls : []).map(antigravityAction).filter(Boolean);
+      pushMessage(messages, 'assistant', [...actions, step.content].filter((t) => t && String(t).trim()).join('\n\n'), time);
+    } // GENERIC (tool output), SYSTEM_MESSAGE: not the conversation
+  }
+  if (!messages.some((m) => m.role === 'user') || !messages.some((m) => m.role === 'assistant')) return null;
+  return {
+    id: `antigravity:${id}`,
+    title: oneLine(antigravityTitle(path.dirname(convDir), id) || titleFrom(messages), MAX_TITLE),
+    source: 'antigravity',
+    createTime: firstTime || messages[0].createTime,
+    messages
+  };
+}
+
+module.exports = { parseClaudeCodeSession, parseCodexSession, parseGeminiCliSession, parseAntigravitySession, isInjected, pbtxtString };

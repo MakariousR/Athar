@@ -315,10 +315,11 @@ function renderCapCard(modelName, containerEl) {
   containerEl.classList.remove('hidden');
 }
 
-const SOURCE_LABELS = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', 'claude-code': 'Claude Code', codex: 'Codex', app: 'This app', unknown: 'Imported' };
-const SOURCE_COLORS = { chatgpt: '#10a37f', claude: '#cc785c', gemini: '#4285f4', 'claude-code': '#e8b04a', codex: '#c3cad6', app: '#ab68ff', unknown: '#6c8cff' };
+const SOURCE_LABELS = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', 'claude-code': 'Claude Code', codex: 'Codex', 'gemini-cli': 'Gemini CLI', antigravity: 'Antigravity', app: 'This app', unknown: 'Imported' };
+const SOURCE_COLORS = { chatgpt: '#10a37f', claude: '#cc785c', gemini: '#4285f4', 'claude-code': '#e8b04a', codex: '#c3cad6', 'gemini-cli': '#8ab4f8', antigravity: '#34a853', app: '#ab68ff', unknown: '#6c8cff' };
 // Sources that come from live sync, not from an export file
-const SYNCED_SOURCES = new Set(['claude-code', 'codex']);
+const SYNCED_SOURCES = new Set(['claude-code', 'codex', 'gemini-cli', 'antigravity']);
+const SYNC_ICONS = { 'claude-code': '✳', codex: '◆', 'gemini-cli': '✦', antigravity: '▲' };
 
 // ── Stable IPC listeners ──────────────────────────────────────────────────────
 
@@ -3295,7 +3296,7 @@ function renderSyncSources(st) {
     const state = s.enabled ? `<span class="cloud-provider-state">${s.watching ? '● Syncing live' : '✓ On'}</span>` : '';
     row.innerHTML = `
       <div class="cloud-provider-head">
-        <span class="mp-icon sync-icon" style="color:${SOURCE_COLORS[source] || SOURCE_COLORS.unknown}" aria-hidden="true">${source === 'codex' ? '◆' : '✳'}</span>
+        <span class="mp-icon sync-icon" style="color:${SOURCE_COLORS[source] || SOURCE_COLORS.unknown}" aria-hidden="true">${SYNC_ICONS[source] || '✳'}</span>
         <div class="cloud-provider-title"><strong>${escapeHtml(s.name)}</strong><span>${escapeHtml(sub)}</span></div>
         ${state}
       </div>

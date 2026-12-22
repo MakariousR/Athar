@@ -7,7 +7,7 @@ Athar is built to keep your conversations private: **it runs on your own compute
 ## What stays on your computer
 
 - The chat histories you import from ChatGPT, Claude and Gemini
-- Your Claude Code and Codex sessions, if you turn on live sync (see below)
+- Your Claude Code, Codex, Gemini CLI and Antigravity sessions, if you turn on live sync (see below)
 - Your chats in Athar, and the search index built from them
 - Your settings
 - Your Gemini API key, if you add one — stored encrypted with your operating system's protection
@@ -35,14 +35,14 @@ Athar sends only the excerpts relevant to each message, never your whole history
 
 **Claude Desktop and Claude Code (optional).** If you connect them in Settings → Use your memory in Claude, Claude can search your Athar memory while you chat with it. Athar itself sends nothing over the internet for this: the search runs on your computer, and Athar gives the results only to the Claude app that asked. Claude then sends the excerpts and conversations it looked up to Anthropic as part of your Claude chat, handled under [Anthropic's privacy policy](https://www.anthropic.com/legal/privacy) and your Claude plan's terms. Connecting adds an "athar" entry to Claude Desktop's settings file and changes nothing else in it. To stop, choose Disconnect in Settings (for Claude Code, run `claude mcp remove athar`).
 
-**Live sync (optional, off by default).** If you turn it on in Settings → Live sync, Athar reads the session logs that Claude Code (`~/.claude/projects`) or Codex (`~/.codex/sessions`) keeps on your computer and adds each session to your memory a few seconds after it changes. It only reads these files and never changes them. It keeps what you typed, the agent's replies and a one-line note per command or file edit; tool output and file contents are left out. Nothing is sent anywhere. Turn it off in the same place; what was already synced stays until you remove it in the Memory view.
+**Live sync (optional, off by default).** If you turn it on in Settings → Live sync, Athar reads the session logs that Claude Code (`~/.claude/projects`), Codex (`~/.codex/sessions`), Gemini CLI (`~/.gemini/tmp`) or Antigravity (`~/.gemini/antigravity`) keeps on your computer and adds each session to your memory a few seconds after it changes. It only reads these files and never changes them. It keeps what you typed, the agent's replies and a one-line note per command or file edit; tool output and file contents are left out. Nothing is sent anywhere. Turn it off in the same place; what was already synced stays until you remove it in the Memory view.
 
 ## Your control
 
 - **Delete a chat**: it is removed from the chat list and from Athar's memory.
 - **Delete chosen conversations**: in the Memory view, choose **Select**, tick conversations and delete them, or open one and choose **Delete**. Imported ones are removed from Athar; importing an export that has them brings them back.
-- **Remove imported history**: in the Memory view, remove a source (ChatGPT, Claude, Gemini, Claude Code or Codex), or choose **Clear all imported history** to delete every imported conversation from Athar. Your export files and agent session logs are never touched. Removing a synced source also turns its live sync off.
-- **Synced sessions you delete** stay deleted, unless you continue that session in Claude Code or Codex.
+- **Remove imported history**: in the Memory view, remove a source (ChatGPT, Claude, Gemini, Claude Code, Codex, Gemini CLI or Antigravity), or choose **Clear all imported history** to delete every imported conversation from Athar. Your export files and agent session logs are never touched. Removing a synced source also turns its live sync off.
+- **Synced sessions you delete** stay deleted, unless you continue that session in the agent it came from.
 - **Delete everything**: uninstall Athar and delete its data folder (`%APPDATA%\Athar` on Windows).
 
 ## Children

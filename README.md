@@ -22,9 +22,9 @@ Copyright (C) 2026 Makarious Robert. Free and open source under the
 - **Understands how you ask.** "What did I ask Claude about my salary last year?"
   searches only Claude, only last year, for "salary". "Summarize my last chat" or
   "the chat about the bakery database" answers from that one conversation.
-- **Live sync from your coding agents.** Turn it on for Claude Code or Codex and every
-  session you have with them lands in your memory a few seconds after it changes: no
-  export, no email, no zip. Ask "what did I fix in Claude Code last week?" and get the
+- **Live sync from your coding agents.** Turn it on for Claude Code, Codex, Gemini CLI or
+  Antigravity and every session you have with them lands in your memory a few seconds
+  after it changes: no export, no email, no zip. Ask "what did I fix in Claude Code last week?" and get the
   answer from your own sessions.
 - **Search and browse your history.** The Memory view lists every conversation,
   filters by source, opens a conversation at the matching passage, and starts a new
@@ -134,16 +134,24 @@ connect Claude. With a Gemini model, if it reaches its free limit, another Gemin
 answers. A model without tool support still answers from the memories found for each
 message, but can't search again on its own; the chat says so.
 
-### Live sync (Claude Code and Codex)
+### Live sync (Claude Code, Codex, Gemini CLI, Antigravity)
 
-In **Settings → Live sync**, turn on **Claude Code** or **Codex**. Athar reads every
-session these tools have saved on this computer (`~/.claude/projects` and
-`~/.codex/sessions`, or `CLAUDE_CONFIG_DIR` / `CODEX_HOME` if you set them),
-watches the folder, and updates a session a few seconds after you stop typing in it.
+In **Settings → Live sync**, turn on the agents you use. Athar reads every session they
+have saved on this computer, watches their folders, and updates a session a few seconds
+after you stop typing in it:
+
+| Agent | Sessions read from |
+|---|---|
+| Claude Code | `~/.claude/projects` (or `CLAUDE_CONFIG_DIR`) |
+| Codex | `~/.codex/sessions` (or `CODEX_HOME`) |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats` |
+| Antigravity | `~/.gemini/antigravity/brain` (each conversation's transcript, and its title) |
+
 It reads these files and never changes them. It keeps what you typed, the agent's replies
 and a one-line note per command or file edit. Tool output, file contents and injected
-context are left out. In searches, "in Claude Code" and "in Codex" filter to those
-sessions. If you delete a synced session in Athar, it stays deleted unless you continue it.
+context are left out. In searches, "in Claude Code", "in Codex", "in Gemini CLI" and "in
+Antigravity" filter to those sessions. Turning a source on indexes its sessions right
+away. If you delete a synced session in Athar, it stays deleted unless you continue it.
 
 ### Your memory in Claude Desktop and Claude Code
 
@@ -226,7 +234,7 @@ src/main/                 Electron main process
   ollama/                 Ollama client, model profiles, agent loop, Ollama installer
   parser/                 ChatGPT / Claude / Gemini exports, coding-agent sessions
   store/chat-store.js     chats made in Athar
-  sync/                   live sync from Claude Code and Codex
+  sync/                   live sync from Claude Code, Codex, Gemini CLI and Antigravity
   tools/                  reading a past conversation attached to a chat (read-only)
 src/preload/preload.js    the bridge between the window and the main process
 src/renderer/             the interface (HTML, CSS, JavaScript), model list, export guide

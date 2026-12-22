@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld('api', {
   memoryClearImported: () => ipcRenderer.invoke('memory:clear-imported'),
   memoryAttachToChat: (sessionId, threadId) => ipcRenderer.invoke('memory:attach-to-chat', sessionId, threadId),
 
-  // Live sync from coding agents (Claude Code, Codex) on this computer
+  // Live sync from coding agents (Claude Code, Codex, Gemini CLI, Antigravity) on this computer
   syncStatus: () => ipcRenderer.invoke('sync:status'),
   syncSet: (source, on) => ipcRenderer.invoke('sync:set', source, on),
   onSyncStatus: (cb) => {
