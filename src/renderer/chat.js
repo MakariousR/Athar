@@ -1749,11 +1749,23 @@ function sanitizeHtml(html) {
         el.replaceWith(...el.childNodes); // keep the text, lose the element
         continue;
       }
+      const localTarget = tag === 'a' && el.hasAttribute('href') && !safeUrl('a', el.getAttribute('href')) ? el.getAttribute('href') : '';
       for (const attr of Array.from(el.attributes)) {
         const name = attr.name.toLowerCase();
         const allowed = SAFE_ATTRS['*'].includes(name) || (SAFE_ATTRS[tag] || []).includes(name) ||
           (tag === 'code' && name === 'class' && /^language-[\w+#.-]+$/.test(attr.value)); // a code block's language
         if (!allowed || ((name === 'href' || name === 'src') && !safeUrl(tag, attr.value))) el.removeAttribute(attr.name);
+      }
+      // A link to a file on the user's computer ("tutorial.ipynb#L2773") can't open here:
+      // shown as a file reference, with its target in the tooltip, instead of a dead link
+      if (tag === 'a' && !el.hasAttribute('href')) {
+        if (!localTarget) { el.replaceWith(...el.childNodes); continue; } // not a link at all
+        const ref = document.createElement('span');
+        ref.className = 'local-link';
+        ref.title = localTarget;
+        ref.append(...el.childNodes);
+        el.replaceWith(ref);
+        continue;
       }
       if (tag === 'input') el.setAttribute('disabled', ''); // a task-list box: shown, never typed into
     }
@@ -1848,9 +1860,10 @@ function restoreMath(html, maths) {
 
 function renderMarkdown(text) {
   if (!text) return '';
-  // Collapse multiple blank lines before numbered headers, bold lines, and bullet points
+  // Tight lists: no blank line before a list item. Only real markers (a marker, then a space):
+  // a "**Bold**" line after a list must stay its own paragraph, not join the last item
   let cleaned = text
-    .replace(/\n\s*\n+(\s*(\d+\.|\*\*|[\u2022\u25E6\u25CB\u2023\u2013\-\*]))/g, '\n$1')
+    .replace(/\n\s*\n+([ \t]*(?:\d+\.|[\u2022\u25E6\u25CB\u2023\u2013*-])[ \t])/g, '\n$1')
     .replace(/(\n\s*){3,}/g, '\n\n'); // Never allow more than 2 consecutive newlines anywhere
   if (window.marked) {
     const { text: withoutMath, maths } = extractMath(cleaned);
@@ -1885,7 +1898,7 @@ function appendMessageBubble(role, text, images = [], documents = []) {
 }
 
 /** Builds (but doesn't insert) a message bubble — shared by the chat and the memory viewer. */
-function createMessageBubble(role, text, images = [], documents = [], { markdown = role === 'assistant' } = {}) {
+function createMessageBubble(role, text, images = [], documents = [], { markdown = role === 'assistant', decorate = true } = {}) {
   // Minimal layout: your messages are a soft bubble on the right; the
   // assistant's answer is plain text across the column (no avatar, no label).
   const div = document.createElement('div');
@@ -1915,6 +1928,7 @@ function createMessageBubble(role, text, images = [], documents = [], { markdown
     textEl.classList.add('markdown'); // line breaks come from the HTML, not pre-wrap
   } else textEl.textContent = text;
   if (role === 'user' && !text) textEl.classList.add('hidden'); // attachment-only message: no empty bubble
+  if (markdown && decorate) decorateCodeBlocks(textEl);
 
   body.appendChild(textEl);
 
@@ -2024,6 +2038,7 @@ function renderSourceChips(bubbleEl, sources) {
 /** An assistant answer: markdown, with the memory citations hidden (the source chips show them). */
 function renderAnswerInto(textEl, text) {
   textEl.innerHTML = renderMarkdown(stripCitations(text));
+  decorateCodeBlocks(textEl);
 }
 
 function escapeHtml(str) {
@@ -2660,10 +2675,11 @@ async function openMemoryThread(threadId, msgStart = null, msgEnd = null) {
   let firstHighlight = null;
   const end = msgEnd === null || msgEnd === undefined ? msgStart : msgEnd;
   thread.messages.forEach((m, i) => {
-    const bubble = createMessageBubble(m.role, m.text, [], [], { markdown: true });
-    if (thread.source === 'claude') {
-      const textEl = bubble.querySelector('.message-text');
-      if (textEl) compactToolBlocks(textEl);
+    const bubble = createMessageBubble(m.role, m.text, [], [], { markdown: true, decorate: false });
+    const textEl = bubble.querySelector('.message-text');
+    if (textEl) {
+      compactToolBlocks(textEl); // the importers' commands, files and notes (any source)
+      decorateCodeBlocks(textEl);
     }
     if (msgStart !== null && msgStart !== undefined && i >= msgStart && i <= end) {
       bubble.classList.add('memory-highlight');
@@ -2676,16 +2692,38 @@ async function openMemoryThread(threadId, msgStart = null, msgEnd = null) {
 }
 
 // ── Compact commands, files and long text ────────────────────────────────────
-// The Claude importer writes commands as a ```bash block (+ "Output:" block),
-// files as "**Created|Edited|Artifact|Attached|Shared `path`**" + a code block.
-// Here they become a collapsed command row and a small file card that opens
-// in a viewer (next to the conversation in Memory, in a window in a chat).
+// The importers write what an assistant did in a fixed Markdown form: commands
+// as a code block after an "_description_" line and/or before an "Output:"
+// block, files as "**Created|Edited|Artifact|Attached|Shared `path`**" + a
+// code block, and one-line notes ("_Viewed x_", "_Ran_ `cmd`", "_Edited x_").
+// Here they become a collapsed command row, a small file card that opens in a
+// viewer (next to the conversation in Memory, in a window in a chat), and small
+// step rows, grouped together so the conversation's text stays easy to read.
 // Long text pasted into a prompt (any chat) becomes a card the same way.
 
 const TOOL_ICONS = {
   terminal: svgIcon('<path d="M5 17l5-5-5-5M12 18h7"/>'),
-  chevron: svgIcon('<path d="M9 6l6 6-6 6"/>')
+  chevron: svgIcon('<path d="M9 6l6 6-6 6"/>'),
+  view: svgIcon('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
+  web: svgIcon('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/>'),
+  edit: svgIcon('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+  file: svgIcon('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>'),
+  image: svgIcon('<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5.5-5.5L6 20"/>'),
+  agent: svgIcon('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-3.5 3.8-5.5 7-5.5s5.8 2 7 5.5"/>'),
+  dot: svgIcon('<circle cx="12" cy="12" r="2.5"/>')
 };
+
+// One-line notes the importers write about what an assistant did → the icon for its step row
+const STEP_KINDS = [
+  [/^(Viewed|Read)\b/, 'view'],
+  [/^(Searched the web|Opened)\b/, 'web'],
+  [/^(Edited|Rewrote|Updated the canvas|Updated memory|Tried to edit)\b/, 'edit'],
+  [/^(Created|Wrote|Shared files|Tried to create)\b/, 'file'],
+  [/^(Image|Generated an image)$/, 'image'],
+  [/^Asked a subagent\b/, 'agent'],
+  [/^Used\b/, 'dot']
+];
+const stepKind = (text) => { const k = STEP_KINDS.find(([re]) => re.test(text)); return k ? k[1] : null; };
 const TOOL_NOTE_RE = /^(Viewed|Searched the web|Opened|Shared|Asked you|Used|Tried to) /;
 const FILE_ACTION_RE = /^(Created|Edited|Artifact|Updated artifact|Attached|Shared) (.+)$/;
 const FILE_ACTION_LABEL = { Created: 'Created file', Edited: 'Edited file', Artifact: 'Artifact', 'Updated artifact': 'Updated artifact', Attached: 'Attached file', Shared: 'Shared file' };
@@ -2734,7 +2772,7 @@ function toolDescriptionBefore(el) {
   if (!prev || prev.tagName !== 'P' || prev.children.length !== 1) return null;
   const em = prev.firstElementChild;
   if (em.tagName !== 'EM' || prev.textContent.trim() !== em.textContent.trim()) return null;
-  return TOOL_NOTE_RE.test(em.textContent) ? null : prev;
+  return TOOL_NOTE_RE.test(em.textContent) || stepKind(em.textContent.trim()) ? null : prev;
 }
 
 const codeLang = (pre) => {
@@ -2782,6 +2820,10 @@ function compactToolBlocksIn(root) {
     const real = nodes.filter((n) => !(n.nodeType === Node.TEXT_NODE && !n.textContent.trim()));
     return real.length === 1 && real[0].nodeName === 'STRONG' && real[0].querySelector('code') && FILE_ACTION_RE.test(real[0].textContent.trim());
   };
+  const isDescription = (nodes) => {
+    const real = nodes.filter((n) => !(n.nodeType === Node.TEXT_NODE && !n.textContent.trim()));
+    return real.length === 1 && real[0].nodeName === 'EM' && !stepKind(real[0].textContent.trim());
+  };
   for (const p of Array.from(root.querySelectorAll(':scope > p'))) {
     if (!p.querySelector(':scope > br') || !p.querySelector(':scope > strong > code')) continue;
     const lines = [[]];
@@ -2789,10 +2831,18 @@ function compactToolBlocksIn(root) {
     if (!lines.some(isFileLine)) continue;
     const out = [];
     let rest = null;
-    for (const line of lines) {
+    for (let k = 0; k < lines.length; k++) {
+      const line = lines[k];
       if (isFileLine(line)) {
         rest = null;
         const one = document.createElement('p');
+        // "_The server_" right above "**Created `server.js`**" describes that file: they stay together
+        const before = out[out.length - 1];
+        if (k > 0 && isDescription(lines[k - 1]) && before && lines[k - 1].every((n) => n.parentNode === before)) {
+          one.append(...lines[k - 1], document.createElement('br')); // moved out of the text paragraph
+          while (before.lastChild && before.lastChild.nodeName === 'BR') before.lastChild.remove();
+          if (!before.childNodes.length) out.pop();
+        }
         one.append(...line);
         out.push(one);
       } else {
@@ -2824,9 +2874,11 @@ function compactToolBlocksIn(root) {
     p.replaceWith(createFileCard(file));
   }
 
-  // Commands: [<p><em>desc</em></p>]<pre><code class="language-bash">…</code></pre>[<p>Output:|Error:</p><pre>…</pre>]
-  for (const code of Array.from(root.querySelectorAll(':scope > pre > code.language-bash'))) {
-    const pre = code.parentElement;
+  // Commands: [<p><em>desc</em></p>]<pre><code>…</code></pre>[<p>Output:|Error:</p><pre>…</pre>]
+  // Only code an assistant ran: a bash block after its description, or any block with its output.
+  // Code written in the answer for the user to read stays a code block.
+  for (const pre of Array.from(root.querySelectorAll(':scope > pre'))) {
+    if (pre.parentElement !== root) continue; // an output already moved into the row before it
     const desc = toolDescriptionBefore(pre);
     let label = pre.nextElementSibling;
     let output = null;
@@ -2838,10 +2890,96 @@ function compactToolBlocksIn(root) {
     } else {
       label = null;
     }
+    if (!output && !(desc && codeLang(pre) === 'bash')) continue;
     const spot = document.createComment('');
     pre.before(spot); // the row takes the <pre> inside itself
     spot.replaceWith(createCommandRow({ description: desc ? desc.textContent.trim() : '', pre, label, output, isError }));
     if (desc) desc.remove();
+  }
+
+  // One-line notes → step rows: "_Viewed x_", "_Searched the web: …_", "_Ran_ `cmd`", "_Edited x_" (one per line)
+  for (const p of Array.from(root.querySelectorAll(':scope > p'))) {
+    const lines = [[]];
+    for (const n of [...p.childNodes]) { if (n.nodeName === 'BR') lines.push([]); else lines[lines.length - 1].push(n); }
+    const steps = lines.map(stepFromNodes);
+    if (steps.length && steps.every(Boolean)) p.replaceWith(...steps);
+  }
+
+  groupActivity(root);
+}
+
+/** A step row for one line of a note, or null when the line is ordinary text. */
+function stepFromNodes(nodes) {
+  const real = nodes.filter((n) => !(n.nodeType === Node.TEXT_NODE && !n.textContent.trim()));
+  // "_Ran_ `npm test`": a command an agent ran
+  if (real.length === 2 && real[0].nodeName === 'EM' && real[0].textContent.trim() === 'Ran' && real[1].nodeName === 'CODE') {
+    return createStepRow('terminal', real[1].textContent, { mono: true });
+  }
+  if (real.length !== 1 || real[0].nodeName !== 'EM') return null;
+  const text = real[0].textContent.trim();
+  const kind = stepKind(text);
+  return kind ? createStepRow(kind, text) : null;
+}
+
+function createStepRow(kind, text, { mono = false } = {}) {
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = `tool-step${mono ? ' mono' : ''}`;
+  row.title = text;
+  row.innerHTML = `${TOOL_ICONS[kind] || TOOL_ICONS.dot}<span class="tool-step-text" dir="auto"></span>`;
+  row.querySelector('.tool-step-text').textContent = text;
+  // A long line is cut to one line; a click shows all of it
+  row.addEventListener('click', () => row.classList.toggle('expanded'));
+  return row;
+}
+
+const isActivity = (el) => el && el.nodeType === Node.ELEMENT_NODE && el.matches('.tool-step, .tool-command, .tool-file-card');
+
+/** Steps, commands and files in a row are one block, close together; file cards side by side. */
+function groupActivity(root) {
+  let el = root.firstElementChild;
+  while (el) {
+    if (!isActivity(el)) { el = el.nextElementSibling; continue; }
+    const group = document.createElement('div');
+    group.className = 'tool-activity';
+    el.before(group);
+    while (isActivity(group.nextElementSibling)) {
+      const item = group.nextElementSibling;
+      if (item.matches('.tool-file-card')) {
+        const last = group.lastElementChild;
+        const files = last && last.matches('.tool-files') ? last : group.appendChild(Object.assign(document.createElement('div'), { className: 'tool-files' }));
+        files.appendChild(item);
+      } else group.appendChild(item);
+    }
+    el = group.nextElementSibling;
+  }
+}
+
+/** Code blocks get a header with their language and a Copy button (not the ones inside a command row). */
+function decorateCodeBlocks(root) {
+  for (const pre of Array.from(root.querySelectorAll('pre'))) {
+    if (pre.closest('.tool-command-body, .code-block, .content-preview')) continue;
+    const box = document.createElement('div');
+    box.className = 'code-block';
+    const head = document.createElement('div');
+    head.className = 'code-head';
+    const lang = document.createElement('span');
+    lang.className = 'code-lang';
+    lang.textContent = codeLang(pre) || 'code';
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'code-copy';
+    copy.textContent = 'Copy';
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(pre.textContent.replace(/\n$/, ''));
+        copy.textContent = 'Copied';
+        setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+      } catch { /* clipboard unavailable */ }
+    });
+    head.append(lang, copy);
+    pre.before(box);
+    box.append(head, pre);
   }
 }
 
@@ -2907,10 +3045,11 @@ function createFileCard({ action, path, description, text, lang, shared = null }
   const known = text !== null && text !== undefined;
   // A shared file: the version Claude had when it shared it, if the conversation has it
   const sharedText = shared ? shared.text : null; // when an edit couldn't be matched: the last version that could be rebuilt
-  card.querySelector('.tool-file-action').textContent = description || (action === 'Shared'
+  const actionText = action === 'Shared'
     ? (sharedText === null ? 'Shared file · not in the export'
       : shared.broken ? `Shared file · partly rebuilt (${shared.applied} of ${shared.edits} edits)` : `Shared file · ${linesLabel(sharedText)}`)
-    : `${FILE_ACTION_LABEL[action] || action}${known && !stats ? ` · ${linesLabel(text)}` : ''}`);
+    : `${FILE_ACTION_LABEL[action] || action}${known && !stats ? ` · ${linesLabel(text)}` : ''}`;
+  card.querySelector('.tool-file-action').textContent = description ? `${actionText} · ${description}` : actionText;
   if (action === 'Shared' && sharedText === null) card.classList.add('missing');
 
   card.addEventListener('click', () => {
