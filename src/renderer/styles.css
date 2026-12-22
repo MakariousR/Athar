@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 Makarious Robert
  * SPDX-License-Identifier: AGPL-3.0-or-later */
 :root {
+  --content-width: 1080px;  /* the chat column, the message box and the files bar share it */
   /* Soft dark (the default): charcoal, not black; warm off-white text, not pure white;
      a calm teal accent. Light: warm paper. Every colour in the app comes from here. */
   color-scheme: dark;
@@ -1562,7 +1563,7 @@ body {
 .history-thread-item { cursor: pointer; }
 
 .memory-view { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
-.memory-pane { flex: 1; display: flex; flex-direction: column; overflow: hidden; width: 100%; max-width: 900px; margin: 0 auto; padding: 16px 16px 0; }
+.memory-pane { flex: 1; display: flex; flex-direction: column; overflow: hidden; width: 100%; max-width: 1180px; margin: 0 auto; padding: 16px 24px 0; }
 
 .memory-toolbar { display: flex; gap: 8px; }
 .memory-search-input {
@@ -1665,7 +1666,7 @@ body {
 }
 
 /* Conversation column */
-.message-list { max-width: 760px; padding: 24px 24px 16px; gap: 18px; }
+.message-list { max-width: var(--content-width); padding: 24px 32px 16px; gap: 18px; }
 
 .message,
 .message.user,
@@ -1746,8 +1747,8 @@ body {
 .session-resources-bar {
   background: transparent;
   border-bottom: none;
-  padding: 12px 24px 0;
-  max-width: 780px;
+  padding: 12px 32px 0;
+  max-width: var(--content-width);
   width: 100%;
   margin: 0 auto;
 }
@@ -1760,7 +1761,7 @@ body {
 /* ── Composer: floats above the bottom edge ── */
 .composer-wrap { padding: 4px 24px 22px; flex-shrink: 0; }
 .input-container.composer {
-  max-width: 780px;
+  max-width: calc(var(--content-width) - 48px);
   margin: 0 auto;
   background: var(--composer-bg);
   border: none;
@@ -1842,7 +1843,7 @@ body {
 /* ── Model capability notices ── */
 .model-limits,
 .composer-notice {
-  max-width: 780px;
+  max-width: var(--content-width);
   margin: 8px auto 0;
   padding: 0 18px;
   font-size: 12px;
