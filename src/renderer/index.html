@@ -8,6 +8,7 @@
   <title>Athar</title>
   <link rel="stylesheet" href="vendor/katex/katex.min.css" />
   <link rel="stylesheet" href="styles.css" />
+  <script src="theme.js"></script>
 </head>
 <body>
 
@@ -103,6 +104,16 @@
       </div>
 
       <div class="settings-body">
+        <section class="settings-section">
+          <h3>Appearance</h3>
+          <div id="themeChoice" class="theme-choice" role="group" aria-label="Theme">
+            <button type="button" data-theme="system">System</button>
+            <button type="button" data-theme="light">Light</button>
+            <button type="button" data-theme="dark">Dark</button>
+          </div>
+          <p class="settings-desc">System follows the light or dark setting of Windows.</p>
+        </section>
+
         <section class="settings-section">
           <h3>Model</h3>
           <p class="settings-desc">The AI that answers your chats. Local models run privately on this computer; Gemini models run on Google's servers with your own API key.</p>

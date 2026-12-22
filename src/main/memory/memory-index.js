@@ -92,6 +92,22 @@ function titleMatch(queryTokens, title) {
   return null;
 }
 
+/**
+ * The start of a message as plain text for a list: no attachment lines, code
+ * blocks or Markdown symbols ("**Attached `notes.md`**" + its text → nothing).
+ */
+function plainPreview(text, max = 140) {
+  const t = String(text || '')
+    .replace(/^(`{3,})[^\n]*\n[\s\S]*?(?:\n\1[ \t]*(?=\n|(?![\s\S]))|(?![\s\S]))/gm, ' ') // fenced code blocks
+    .replace(/^\*\*(?:Attached|Shared) `[^`\n]*`\*\*$/gm, ' ')            // the importers' file lines
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')                              // images
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')                            // links → their text
+    .replace(/[*_`#>|~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
 const SOURCE_NAMES = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', 'claude-code': 'Claude Code', codex: 'Codex', 'gemini-cli': 'Gemini CLI', antigravity: 'Antigravity', app: 'This app', unknown: 'Imported' };
 
 function toSeconds(t) {
@@ -777,7 +793,7 @@ class MemoryIndex extends EventEmitter {
         sourceName: SOURCE_NAMES[t.source] || t.source,
         date: isoDate(t.updateTime || t.createTime),
         messageCount: t.messages.length,
-        preview: firstUser ? firstUser.text.replace(/\s+/g, ' ').slice(0, 140) : ''
+        preview: firstUser ? plainPreview(firstUser.text) : ''
       };
     });
     return { total, items };

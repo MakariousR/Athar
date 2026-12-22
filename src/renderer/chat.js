@@ -316,7 +316,8 @@ function renderCapCard(modelName, containerEl) {
 }
 
 const SOURCE_LABELS = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', 'claude-code': 'Claude Code', codex: 'Codex', 'gemini-cli': 'Gemini CLI', antigravity: 'Antigravity', app: 'This app', unknown: 'Imported' };
-const SOURCE_COLORS = { chatgpt: '#10a37f', claude: '#cc785c', gemini: '#4285f4', 'claude-code': '#e8b04a', codex: '#c3cad6', 'gemini-cli': '#8ab4f8', antigravity: '#34a853', app: '#ab68ff', unknown: '#6c8cff' };
+// From the theme (styles.css): each has a shade that reads well on the dark and on the light background
+const SOURCE_COLORS = Object.fromEntries(['chatgpt', 'claude', 'gemini', 'claude-code', 'codex', 'gemini-cli', 'antigravity', 'app', 'unknown'].map((s) => [s, `var(--src-${s})`]));
 // Sources that come from live sync, not from an export file
 const SYNCED_SOURCES = new Set(['claude-code', 'codex', 'gemini-cli', 'antigravity']);
 const SYNC_ICONS = { 'claude-code': '✳', codex: '◆', 'gemini-cli': '✦', antigravity: '▲' };
@@ -3512,6 +3513,20 @@ window.api.onSynced((result) => {
   ].filter(Boolean).join(', ')} (live sync).`;
   refreshMemoryAfterSync();
 });
+
+// ── Appearance: System / Light / Dark (theme.js applies it) ─────────────────
+const themeChoice = document.getElementById('themeChoice');
+function renderThemeChoice() {
+  const current = window.atharTheme ? window.atharTheme.get() : 'system';
+  for (const btn of themeChoice.querySelectorAll('button')) btn.setAttribute('aria-pressed', String(btn.dataset.theme === current));
+}
+themeChoice.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-theme]');
+  if (!btn || !window.atharTheme) return;
+  window.atharTheme.set(btn.dataset.theme);
+  renderThemeChoice();
+});
+renderThemeChoice();
 
 // ── Settings Modal & Sidebar Toggle ──────────────────────────────────────────
 function openSettingsModal() {
