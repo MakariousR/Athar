@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Makarious Robert
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
- * Rebuilds src/renderer/model-catalog.js: every chat model in the Ollama
- * library, in every size, with what it needs to run in Athar.
+ * Rebuilds src/renderer/model-catalog.js: the local models Athar offers
+ * (ATHAR_MODELS below), with what each needs to run in Athar.
  *
  *   node scripts/update-model-catalog.js
  *
@@ -35,50 +35,16 @@ const CTX_MIN = 4096;
 const RESERVED = 1.5 * GiB;   // model-profile.js RESERVED_BYTES
 const MEMORY_SHARE = 0.75;    // model-profile.js: totalMemory * 0.75
 
-// Not chat assistants: safety classifiers, OCR, extraction, SQL, translation- or function-call-only models
-const NOT_CHAT = new Set(['llama-guard3', 'shieldgemma', 'granite3-guardian', 'granite4.1-guardian', 'gpt-oss-safeguard',
-  'bespoke-minicheck', 'deepseek-ocr', 'glm-ocr', 'nuextract', 'reader-lm', 'duckdb-nsql', 'sqlcoder', 'translategemma', 'functiongemma']);
-
-// Written for Athar; other models use the first sentence of Ollama's description
-const CURATED = {
+// The models Athar offers, with the description shown for each. All of them call
+// tools reliably and handle Arabic; the window recommends the strongest one that
+// runs fast on the computer (RECOMMENDED_ORDER in chat.js lists the same models).
+const ATHAR_MODELS = {
   'qwen3:0.6b': 'Tiny model for very old or low-memory PCs. Thinks before answering; limited knowledge.',
-  'gemma3:1b': 'Google lightweight model. Fast, low resource use; basic answers.',
-  'qwen2.5:1.5b': 'Good balance of speed and multilingual understanding for small PCs.',
-  'deepseek-r1:1.5b': 'Small reasoning model: thinks step by step before answering (slower replies).',
-  'llama3.2:1b': 'Meta lightweight model. Quick summaries and simple chat.',
   'qwen3:1.7b': 'Small Qwen 3: tools, multilingual, can think before answering.',
-  'qwen3-vl:2b': 'Smallest Qwen 3 vision model: reads images and screenshots.',
   'qwen2.5:3b': 'Multilingual reasoning, tool calling and history search on modest hardware.',
-  'llama3.2:3b': 'Meta efficient model. Good instruction following and writing.',
-  'phi4-mini': 'Microsoft compact model. Strong at math and logic.',
   'qwen3:4b': 'Capable small model: tools, 100+ languages, thinks before hard answers.',
-  'qwen2.5vl:3b': 'Compact vision model: understands images and screenshots.',
-  'qwen3-vl:4b': 'Qwen 3 vision model: images, screenshots and documents.',
-  'gemma3:4b': 'Google model with vision and 140+ languages. Reads images and screenshots.',
-  'mistral': 'Classic 7B model. Solid writing and code.',
-  'deepseek-r1:7b': 'Reasoning model: thinks step by step (slower, strong at math and logic).',
   'qwen2.5:7b': 'Strong all-round 7B: multilingual (incl. Arabic) with reliable tool calling.',
-  'qwen2.5-coder:7b': 'Code-focused 7B with reliable tool calling for project folder and Git questions.',
-  'llama3.1:8b': 'Meta 8B model. Good reasoning and longer tasks.',
-  'deepseek-r1:8b': 'Reasoning model on a Qwen 3 base: thinks step by step (slower, stronger on hard problems).',
-  'qwen3:8b': 'Newer Qwen generation: tools, 100+ languages, thinks before hard answers. A strong all-rounder.',
-  'qwen2.5vl:7b': 'Stronger vision model: image understanding and document reading.',
-  'qwen3-vl:8b': 'Qwen 3 vision model: images, charts and documents with better reasoning.',
-  'llama3.2-vision:11b': 'Meta vision model. Image understanding and document reading.',
-  'gemma3:12b': 'Powerful multimodal model. Reasoning, coding and visual document analysis.',
-  'deepseek-r1:14b': 'Stronger reasoning model: thinks step by step.',
-  'qwen2.5:14b': 'Higher-tier reasoning and long documents.',
-  'qwen2.5-coder:14b': 'Stronger coding model with tool calling.',
-  'phi4': 'Microsoft 14B model for logic and math.',
-  'qwen3:14b': 'Capable Qwen 3: tools, multilingual, thinks before hard answers. Strong enough to search the web.',
-  'gpt-oss:20b': 'OpenAI open-weight reasoning model with tools.',
-  'mistral-small3.2:24b': 'Strong multilingual model with vision and tools.',
-  'gemma3:27b': 'Google flagship open model with vision.',
-  'qwen3:30b': 'Mixture-of-experts: runs faster than its size suggests, but needs memory for all of it.',
-  'qwen3-coder:30b': 'Qwen 3 coding model with tools.',
-  'qwen3:32b': 'Top Qwen 3 dense model.',
-  'llama3.3:70b': 'Enterprise-grade 70B model.',
-  'qwen2.5:72b': 'Top-of-the-line 72B model.'
+  'qwen3:14b': 'Strongest of these: tools, multilingual, thinks before hard answers. Needs a big graphics card.'
 };
 
 // ── ollama.com/library ──────────────────────────────────────────────────────
@@ -240,11 +206,6 @@ function prettyFamily(name) {
 }
 const prettySize = (tag, params) => (tag === 'latest' ? (params || '').replace(/(\.\d)\d+/, '$1') : tag.toUpperCase());
 
-function shortDesc(text) {
-  const first = (text.match(/^.*?[.!?](\s|$)/) || [text])[0].trim();
-  return first.length > 170 ? `${first.slice(0, 167).replace(/\s+\S*$/, '')}…` : first;
-}
-
 // ── Requirements ────────────────────────────────────────────────────────────
 const gib = (bytes) => Math.ceil((bytes / GiB) * 10) / 10;
 function requirements(t) {
@@ -274,11 +235,12 @@ async function pool(items, n, fn) {
 
 (async () => {
   const html = await (await get(LIBRARY)).text();
-  const families = parseLibrary(html).filter((f) => !f.caps.includes('embedding') && !NOT_CHAT.has(f.name));
-  if (families.length < 100) throw new Error(`only ${families.length} families found — has ollama.com changed?`);
+  const wanted = new Set(Object.keys(ATHAR_MODELS));
+  const families = parseLibrary(html).filter((f) => [...wanted].some((n) => n.startsWith(`${f.name}:`)));
   const skipped = [];
   let done = 0;
-  const jobs = families.flatMap((f) => (f.sizes.length ? f.sizes : ['latest']).map((tag) => ({ f, tag })));
+  const jobs = families.flatMap((f) => f.sizes.map((tag) => ({ f, tag }))).filter(({ f, tag }) => wanted.has(`${f.name}:${tag}`));
+  if (jobs.length !== wanted.size) throw new Error(`found ${jobs.length} of ${wanted.size} models — has ollama.com changed?`);
   const rows = await pool(jobs, 10, async ({ f, tag }) => {
     try {
       const t = await describeTag(f, tag);
@@ -299,7 +261,7 @@ async function pool(items, n, fn) {
   const entries = rows.filter(Boolean).map(({ f, t }) => {
     const isLatest = t.tag === 'latest' || latestOf.get(f.name) === t.modelDigest;
     const name = t.tag === 'latest' ? f.name : `${f.name}:${t.tag}`;
-    const desc = CURATED[name] || (isLatest && CURATED[f.name]) || shortDesc(f.desc);
+    const desc = ATHAR_MODELS[name];
     return {
       name,
       ...(isLatest && t.tag !== 'latest' ? { aliases: [f.name] } : {}),
@@ -323,7 +285,8 @@ async function pool(items, n, fn) {
   fs.writeFileSync(OUT, `// Copyright (C) 2026 Makarious Robert
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Generated by scripts/update-model-catalog.js on ${new Date().toISOString().slice(0, 10)} — don't edit by hand.
-// Every chat model in the Ollama library, in every size (${entries.length} in all), smallest first.
+// The local models Athar offers (${entries.length}), smallest first: all of them call tools and
+// handle Arabic. The setup recommends the strongest that runs fast on this computer.
 //   sizeBytes   download size
 //   vram        GB graphics card it needs to run all of it on the card, with a ${CTX_FULL / 1024}K context
 //   vramMin     …with the ${CTX_CARD_MIN / 1024}K context Athar uses to keep a model on the card

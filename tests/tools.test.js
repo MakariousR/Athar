@@ -1,117 +1,70 @@
 // Copyright (C) 2026 Makarious Robert
 // SPDX-License-Identifier: AGPL-3.0-or-later
-const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
-const { test, done, stubElectron, tempDir, ROOT } = require('./helpers');
+const { test, done, stubElectron, ROOT } = require('./helpers');
 
 stubElectron();
 const client = require(path.join(ROOT, 'src/main/ollama/ollama-client'));
 const agentLoop = require(path.join(ROOT, 'src/main/ollama/agent-loop'));
-const { executeTool } = client._internals;
+const { executeTool, buildMessages } = client._internals;
 
-const ws = tempDir('cm-ws-');
-const bigLines = Array.from({ length: 3000 }, (_, i) => `line ${i + 1} ${'x'.repeat(20)}`);
-fs.writeFileSync(path.join(ws, 'big.txt'), bigLines.join('\n'));
-fs.writeFileSync(path.join(ws, 'small.txt'), 'a\nb\nc');
+const MEMORY_TOOLS = ['get_current_time', 'list_chat_resources', 'read_chat_resource', 'search_memory'];
 
-const approve = async () => true;
-const exec = (name, args, perm = approve) => executeTool(name, args, () => {}, ws, perm, null, null, null);
-
-test('read_file caps output and gives a continuation hint', async () => {
-  const out = await exec('read_file', { rel_path: 'big.txt' });
-  assert(out.length < 20000, `output too long: ${out.length}`);
-  assert(/lines 1-\d+ of 3000/.test(out), out.slice(0, 120));
-  assert(/start_line=\d+/.test(out));
+test('the model gets only the memory tools, all read-only', () => {
+  const tools = agentLoop.buildToolSet({ executeTool: async () => '', onStatus() {} });
+  assert.deepStrictEqual(Object.keys(tools).sort(), MEMORY_TOOLS);
 });
 
-test('read_file start_line paging reaches the end', async () => {
-  let start = 1;
-  let out = '';
-  for (let i = 0; i < 20; i++) {
-    out = await exec('read_file', { rel_path: 'big.txt', start_line: start });
-    const m = out.match(/start_line=(\d+)/);
-    if (!m) break;
-    start = Number(m[1]);
-  }
-  assert(/line 3000 x/.test(out));
-  assert(/End of file/.test(out));
-});
-
-test('read_file refuses paths outside the project folder', async () => {
-  const out = await exec('read_file', { rel_path: '../../etc/passwd' });
-  assert(/Access denied/.test(out), out);
-});
-
-test('file-changing tools no longer exist', async () => {
-  for (const name of ['write_file', 'edit_file', 'delete_file', 'git_add', 'git_commit', 'git_checkout', 'git_branch']) {
-    const out = await exec(name, { rel_path: 'small.txt', content: 'x' });
+test('tools that were removed (web, project folder, file changes) are unknown', async () => {
+  for (const name of ['web_search', 'fetch_web_page', 'read_file', 'list_directory', 'search_files', 'git_log', 'write_file', 'edit_file']) {
+    const out = await executeTool(name, { query: 'x', rel_path: 'a.txt', url: 'https://example.com' }, () => {}, null);
     assert(/Unknown tool/.test(out), `${name}: ${out}`);
   }
-  assert.strictEqual(fs.readFileSync(path.join(ws, 'small.txt'), 'utf8'), 'a\nb\nc');
 });
 
-test('the web tools refuse unless this answer may search (Search on, a model that can)', async () => {
-  let asked = false;
-  for (const turn of [null, { webAllowed: false, knownUrls: new Set() }]) {
-    for (const [name, args] of [['web_search', { query: 'news today' }], ['fetch_web_page', { url: 'https://example.com' }]]) {
-      const out = await executeTool(name, args, () => {}, ws, async () => { asked = true; return true; }, null, null, null, turn);
-      assert(/Web access is off/.test(out), `${name}: ${out}`);
-    }
-  }
-  assert(!asked, 'nothing asked, nothing opened');
-});
-
-test('with Search on, a page from neither the user nor a search result needs approval', async () => {
+test('search_memory searches the whole history except the current chat', async () => {
   let asked = null;
-  const turn = { webAllowed: true, knownUrls: new Set(), signal: null };
-  const out = await executeTool('fetch_web_page', { url: 'https://example.com/?secret=1' }, () => {}, ws, async (req) => { asked = req; return false; }, null, null, null, turn);
-  assert(asked && asked.toolName === 'fetch_web_page');
-  assert(/did not allow/.test(out), out);
-});
+  client.setMemorySearch(async (query, opts) => {
+    asked = { query, opts };
+    return { passages: [{ sourceName: 'Claude', title: 'Database choice', date: '2026-03-02', text: 'We picked PostgreSQL.' }], note: null };
+  });
+  const out = await executeTool('search_memory', { q: 'database choice' }, () => {}, 'chat-1');
+  assert.strictEqual(asked.query, 'database choice', 'the "q" alias is understood');
+  assert.deepStrictEqual(asked.opts.excludeThreadIds, ['chat-1']);
+  assert(/\[H1\] Claude · "Database choice" · 2026-03-02/.test(out) && /PostgreSQL/.test(out), out);
 
-test('the model gets web tools only when this answer may search: Athar\'s own search tool', () => {
-  const base = { executeTool: async () => '', onStatus() {}, workspaceDir: ws };
-  assert.deepStrictEqual(Object.keys(agentLoop.buildToolSet(base)).sort(), [
-    'get_current_time', 'git_diff', 'git_log', 'git_status', 'list_chat_resources',
-    'list_directory', 'read_chat_resource', 'read_file', 'search_files', 'search_memory'
-  ], 'read-only, and no web without Search');
-  const withSearch = Object.keys(agentLoop.buildToolSet({ ...base, web: { tools: true } }));
-  assert(withSearch.includes('web_search') && withSearch.includes('fetch_web_page'));
-  const noFolder = agentLoop.buildToolSet({ ...base, workspaceDir: null });
-  assert(!('read_file' in noFolder));
+  client.setMemorySearch(async () => ({ passages: [], note: null }));
+  assert(/never invent one/.test(await executeTool('search_memory', { query: 'nothing' }, () => {}, 'chat-1')));
+  client.setMemorySearch(null);
 });
 
 test('printed tool-call JSON is recognised and can be stripped from prose', () => {
-  const names = ['search_memory', 'read_file'];
+  const names = ['search_memory', 'read_chat_resource'];
   const text = 'Let me check.\n{"name": "search_memory", "arguments": {"query": "x"}}\nDone.';
   assert.strictEqual(agentLoop.tryParseFallbackToolCalls(text, names).length, 1);
   assert.strictEqual(agentLoop.stripToolCallJson(text, names), 'Let me check.\n\nDone.');
-  assert.strictEqual(agentLoop.tryParseFallbackToolCalls('{"name": "write_file", "arguments": {}}', names).length, 0);
+  assert.strictEqual(agentLoop.tryParseFallbackToolCalls('{"name": "web_search", "arguments": {}}', names).length, 0);
 });
 
-test('links in a message: parentheses inside the URL are kept, trailing punctuation is not', () => {
-  const { extractUrls } = client._internals;
-  assert.deepStrictEqual(extractUrls('read https://en.wikipedia.org/wiki/Mercury_(planet).'), ['https://en.wikipedia.org/wiki/Mercury_(planet)']);
-  assert.deepStrictEqual(extractUrls('(see https://example.com/a)'), ['https://example.com/a']);
-  assert.deepStrictEqual(extractUrls('links: https://a.com/x, https://b.com/y!'), ['https://a.com/x', 'https://b.com/y']);
+test('the prompt keeps Athar to the user\'s history', () => {
+  const system = (ctx) => buildMessages('hi', ctx, []).find((m) => m.role === 'system').content;
+  const withTools = system({ toolsAvailable: true });
+  assert(/private memory of their AI conversations/.test(withTools), withTools.slice(0, 200));
+  assert(/nothing to do with their history[^]*don't answer it/.test(withTools));
+  assert(/search_memory/.test(withTools) && !/web|project folder/i.test(withTools));
+  const noTools = system({ toolsAvailable: false });
+  assert(/NO TOOLS/.test(noTools) && /they can search it in the Memory view/.test(noTools));
 });
 
-test('the prompt says whether Athar can go online for this answer', () => {
-  const { buildMessages } = client._internals;
-  const system = (ctx) => buildMessages('hi', { cutoffLabel: 'late 2023', toolsAvailable: true, ...ctx }, [], [], null, [], null, '').find((m) => m.role === 'system').content;
-  const off = system({});
-  assert(/cannot go online/.test(off) && /as of your training data/.test(off), off.slice(0, 400));
-  const on = system({ webAccess: true });
-  assert(/Search on, so you can also search the web/.test(on) && /give the source and date/.test(on) && !/cannot go online/.test(on));
-});
-
-test('project-question detection is narrow', () => {
-  const q = client.PROJECT_QUESTION;
-  assert(q.test('what does this project do?'));
-  assert(q.test('explain src/main/index.js'));
-  assert(!q.test('explain quantum physics'));
-  assert(!q.test('show me a list of good books'));
+test('memories go next to the new message, never into the saved chat', () => {
+  const msgs = buildMessages('What did we decide?', {
+    toolsAvailable: true,
+    passages: [{ sourceName: 'ChatGPT', title: 'Stack', date: '2026-01-05', text: 'Use SQLite for now.', threadId: 't1' }]
+  }, [{ role: 'user', text: 'What did we decide?' }]);
+  const last = msgs[msgs.length - 1].content;
+  assert(last.startsWith('What did we decide?'));
+  assert(/Use SQLite for now/.test(last) && /cite it like \[M1\]/.test(last), last);
 });
 
 done();

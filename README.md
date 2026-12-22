@@ -16,7 +16,9 @@ Copyright (C) 2026 Makarious Robert. Free and open source under the
 - **One memory across assistants.** Conversations from ChatGPT, Claude, Gemini and
   Athar's own chats are split into passages and searched by meaning and by keywords.
   For each message, the relevant memories are given to the AI, which cites them like
-  `[M1]`; questions that have nothing to do with your history get none.
+  `[M1]`. The chat is for your history: it answers about what you discussed and builds
+  on it (summaries, decisions, picking up where you left off), and points general
+  questions back to your usual assistant.
 - **Understands how you ask.** "What did I ask Claude about my salary last year?"
   searches only Claude, only last year, for "salary". "Summarize my last chat" or
   "the chat about the bakery database" answers from that one conversation.
@@ -24,11 +26,6 @@ Copyright (C) 2026 Makarious Robert. Free and open source under the
   session you have with them lands in your memory a few seconds after it changes: no
   export, no email, no zip. Ask "what did I fix in Claude Code last week?" and get the
   answer from your own sessions.
-- **Athar Wrapped: your year with AI.** How many conversations you had, your longest
-  streak, the hour you ask the most (night owl or early bird?), your top topics, which
-  assistant you used for what, and your longest conversation, as a short story of cards.
-  It ends with one image to save or copy and share. It's all computed on your computer,
-  with no model and no upload.
 - **Search and browse your history.** The Memory view lists every conversation,
   filters by source, opens a conversation at the matching passage, and starts a new
   chat about it. Files that Claude created or edited in your chats are rebuilt and
@@ -38,11 +35,6 @@ Copyright (C) 2026 Makarious Robert. Free and open source under the
 - **Your memory inside Claude.** Athar is also an MCP server: connect Claude Desktop
   with one click (or Claude Code with one command), and Claude can search and read your
   Athar memory while you chat with it, using the Claude plan you already have.
-- **Web search only when you turn it on.** The **Search** button in the message box
-  (off by default) lets capable models search the web and open links. With it off,
-  nothing goes online to answer you.
-- **Attach files** (PDF, text, code) and ask about them; **attach a project folder**
-  (read-only) to ask about its files and Git history. Athar never changes your files.
 - **You stay in control.** Delete chosen conversations, clear all imported history,
   or remove one source at any time.
 
@@ -51,7 +43,7 @@ Copyright (C) 2026 Makarious Robert. Free and open source under the
 - **Windows 10 or 11 (64-bit).** The installer is built for Windows. The code also
   builds for macOS and Linux, but those are untested, and the graphics card check and
   the automatic Ollama install are Windows-only.
-- **Internet** for the first setup (downloads), for Gemini and for web search.
+- **Internet** for the first setup (downloads) and for Gemini.
   With a local model, Athar works fully offline afterwards.
 
 What else you need depends on how Athar answers you:
@@ -67,11 +59,10 @@ it, Athar searches by keywords.
 
 ### How much memory a local model needs
 
-Athar lists every chat model in the Ollama library, in every size (about 380), with what
-each needs. It reads your computer's RAM and graphics card and marks each model as
-**fast on your graphics card**, **slower** (runs partly on the processor), **tight on
-memory**, or **too big**, and hides the ones that are too big. It recommends the
-strongest of these that runs fast on your graphics card:
+Athar offers six local models, all of which handle Arabic and can search your memory on
+their own. It reads your computer's RAM and graphics card, marks each model as **fast on
+your graphics card**, **slower** (runs partly on the processor), **tight on memory**, or
+**too big**, and recommends the strongest one that runs fast:
 
 | Model | Download | Graphics memory (fast) | RAM without a graphics card |
 |---|---|---|---|
@@ -80,9 +71,10 @@ strongest of these that runs fast on your graphics card:
 | Qwen 3 4B | 2.3 GB | 5.2 GB | 8.2 GB |
 | Qwen 2.5 3B | 1.8 GB | 3.0 GB | 5.2 GB |
 | Qwen 3 1.7B | 1.3 GB | 3.6 GB | 6.1 GB |
+| Qwen 3 0.6B | 0.5 GB | 3.7 GB | 5.0 GB |
 
-Figures are for Athar's full 16K-token chat context. Models of about 14B parameters
-and up can also search the web (with Search on).
+Figures are for Athar's full 16K-token chat context. A model you installed in Ollama
+yourself also appears in the list.
 
 ## Getting started
 
@@ -117,11 +109,12 @@ and up can also search the web (with Search on).
 
 ### Chat
 
-Ask normally; Athar searches your memory for every message and the answer cites what it
-used (`[M1]`, `[M2]`…). The conversations found appear as chips under the answer: click
-one to open it at the matching passage. Attach files with the
-paperclip, and turn on **Search** to let the model use the web for questions about
-things that change.
+Ask about anything you discussed before; Athar searches your memory for every message
+and the answer cites what it used (`[M1]`, `[M2]`…). The conversations found appear as
+chips under the answer: click one to open it at the matching passage. A model with tool
+support can search your memory again on its own when the first results aren't enough.
+Questions that have nothing to do with your history aren't answered: Athar says what
+it's for and suggests something to ask.
 
 ### Memory
 
@@ -138,7 +131,8 @@ things that change.
 
 Open **Settings** to switch model, download another local model, add a Gemini key, or
 connect Claude. With a Gemini model, if it reaches its free limit, another Gemini model
-answers. Features a model can't do (images, tools) are switched off and explained.
+answers. A model without tool support still answers from the memories found for each
+message, but can't search again on its own; the chat says so.
 
 ### Live sync (Claude Code and Codex)
 
@@ -150,14 +144,6 @@ It reads these files and never changes them. It keeps what you typed, the agent'
 and a one-line note per command or file edit. Tool output, file contents and injected
 context are left out. In searches, "in Claude Code" and "in Codex" filter to those
 sessions. If you delete a synced session in Athar, it stays deleted unless you continue it.
-
-### Wrapped
-
-Click **Wrapped** in the sidebar for your year with AI. Use the arrow keys or buttons to
-move through the cards, and the year menu to look back at earlier years. The last card
-draws a shareable image (1080 × 1350). You can hide your topics on it, then **Save
-image** or **Copy** it. Topics come from your conversation titles, and times are your
-computer's local time.
 
 ### Your memory in Claude Desktop and Claude Code
 
@@ -175,17 +161,15 @@ have in Claude don't come back into Athar on their own: import a newer Claude ex
 
 ## Privacy
 
-Your imported history, chats and files stay on your computer, in
+Your imported history and chats stay on your computer, in
 `%APPDATA%\Athar`. Athar has no server and sends nothing to its author. What goes
 online is limited to what you choose:
 
 - **Gemini:** your question, the conversation and the relevant excerpts of your memory
-  and files go to Google. On Google's free plan, Google may use them to improve its
+  go to Google. On Google's free plan, Google may use them to improve its
   products.
 - **Claude:** only what Claude looks up in your memory goes to Anthropic, as part of
   your Claude chat.
-- **Search on:** search words go to DuckDuckGo (with every model, Gemini included), and
-  pages are opened like a browser would.
 - **Downloads:** Ollama and models come from ollama.com and its model library.
 
 Your Gemini API key is stored encrypted with Windows' own protection. The full details
@@ -210,23 +194,22 @@ regenerate `THIRD-PARTY-NOTICES.txt` from the shipped dependencies. Update `vers
 `package.json` for each release.
 
 **Refreshing the model list:** `node scripts/update-model-catalog.js` rebuilds
-`src/renderer/model-catalog.js` from Ollama's library: exact download sizes from the
-registry, and each model's architecture (layers, attention heads, context length) from
-its file, from which the memory needs are worked out.
+`src/renderer/model-catalog.js` for the models in its `ATHAR_MODELS` list (keep it the
+same as `RECOMMENDED_ORDER` in `chat.js`): exact download sizes from the registry, and
+each model's architecture (layers, attention heads, context length) from its file, from
+which the memory needs are worked out.
 
-**Overrides** (environment variables): `ATHAR_ASSIST=guided|light` (how much the app
-guides the model), `OLLAMA_NUM_CTX=<tokens>` (context size), `OLLAMA_KEEP_ALIVE`.
+**Overrides** (environment variables): `OLLAMA_NUM_CTX=<tokens>` (context size),
+`OLLAMA_KEEP_ALIVE`.
 
 ### How local models are handled
 
 Athar reads each model's description from Ollama (`src/main/ollama/model-profile.js`)
 and adapts, so any installed model works:
 
-- **Capabilities:** tools, images and "thinking", as Ollama reports them.
+- **Capabilities:** tools and "thinking", as Ollama reports them.
 - **Context size:** the largest of 16K, 8K or 4K tokens that fits in the computer's
   memory next to the model, never more than the model supports.
-- **Guidance:** models under about 14B parameters get more help from the app; larger
-  ones decide more on their own.
 - **Thinking models** (Qwen 3, DeepSeek R1…): their reasoning is hidden while they
   answer and removed from the answer.
 
@@ -241,9 +224,10 @@ src/main/                 Electron main process
   mcp/                    "Athar --mcp": memory tools for Claude Desktop / Claude Code
   memory/                 passages, keyword + meaning search, query hints, profile
   ollama/                 Ollama client, model profiles, agent loop, Ollama installer
-  parser/                 ChatGPT / Claude / Gemini exports, PDF and text files
+  parser/                 ChatGPT / Claude / Gemini exports, coding-agent sessions
   store/chat-store.js     chats made in Athar
-  tools/                  attached files, project folder, Git, web search (read-only)
+  sync/                   live sync from Claude Code and Codex
+  tools/                  reading a past conversation attached to a chat (read-only)
 src/preload/preload.js    the bridge between the window and the main process
 src/renderer/             the interface (HTML, CSS, JavaScript), model list, export guide
 scripts/                  release build, open-source notices, model list update

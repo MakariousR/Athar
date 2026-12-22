@@ -6,22 +6,16 @@
  * handled without a hard-coded list:
  *
  *   capabilities  tools / vision / thinking, as Ollama reports them
- *   level         'guided' — a small model: the app helps it (checks whether an
- *                 answer needs the web, handles links and questions about the
- *                 user's chats itself); 'light' — a capable model (about 14B
- *                 parameters and up): it decides more on its own. The safety
- *                 nets (placeholders, hedging, wrong language…) apply to both.
  *   numCtx        context window: as large as fits next to the model (max 16K) —
  *                 in the graphics card's memory when the model fits there, else
  *                 in the computer's memory — never more than the model supports
  *
- * Overrides: ATHAR_ASSIST=guided|light, OLLAMA_NUM_CTX=<tokens>.
+ * Override: OLLAMA_NUM_CTX=<tokens>.
  */
 const os = require('os');
 
 const DEFAULT_CTX = 16384;
 const CTX_STEPS = [16384, 8192, 4096];
-const STRONG_MODEL_BILLION_PARAMS = 14;
 const GiB = 1024 ** 3;
 const RESERVED_BYTES = 1.5 * GiB; // Windows, the app, the search model (bge-m3)
 
@@ -120,11 +114,6 @@ function chooseNumCtx({ sizeBytes, kvPerToken, maxContext, totalMemory = os.tota
   return steps.find(fitsRam) || smallest;
 }
 
-function chooseLevel(paramsB, override = process.env.ATHAR_ASSIST) {
-  if (override === 'guided' || override === 'light') return override;
-  return paramsB !== null && paramsB >= STRONG_MODEL_BILLION_PARAMS ? 'light' : 'guided';
-}
-
 /** Builds a profile from Ollama's /api/show answer and the installed size. */
 function buildProfile(show, sizeBytes = null, opts = {}) {
   const capabilities = show && Array.isArray(show.capabilities) ? show.capabilities : null;
@@ -136,7 +125,6 @@ function buildProfile(show, sizeBytes = null, opts = {}) {
     vision: Boolean(capabilities && capabilities.includes('vision')),
     thinking: Boolean(capabilities && capabilities.includes('thinking')),
     paramsB,
-    level: chooseLevel(paramsB, opts.assistOverride),
     // opts.cacheType: the running Ollama's context cache (compact = smaller cache, more fits)
     numCtx: chooseNumCtx({ sizeBytes, kvPerToken: kvBytesPerToken(arch, paramsB, opts.cacheType), maxContext: arch.maxContext, ...opts })
   };
@@ -215,8 +203,8 @@ function createThinkFilter({ onText, onThinking = () => {}, onDiscard = () => {}
 }
 
 module.exports = {
-  buildProfile, chooseNumCtx, chooseLevel, parameterBillions, architecture, kvBytesPerToken,
-  stripThinking, createThinkFilter, DEFAULT_CTX, STRONG_MODEL_BILLION_PARAMS,
+  buildProfile, chooseNumCtx, parameterBillions, architecture, kvBytesPerToken,
+  stripThinking, createThinkFilter, DEFAULT_CTX,
   cardRoom, cardNeed, cacheScale, SHARED_CARD_GB, GPU_MIN_CTX,
   // copied into renderer/chat.js and scripts/update-model-catalog.js (a test keeps them equal)
   CARD_FIXED_BYTES, COMPUTE_BYTES, SEARCH_MODEL_CARD_BYTES, CACHE_SCALE

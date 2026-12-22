@@ -2,7 +2,7 @@
   "name": "athar",
   "productName": "Athar",
   "version": "2.0.0",
-  "description": "One private memory for all your AI chats: import ChatGPT, Claude and Gemini history, search it, and let a local Ollama model remember and cite it.",
+  "description": "One private memory for all your AI chats: import ChatGPT, Claude and Gemini history, sync Claude Code and Codex sessions, search it, and ask about it with answers that cite your past conversations.",
   "main": "src/main/index.js",
   "author": "Makarious Robert",
   "homepage": "https://github.com/MakariousR/Athar",
@@ -70,7 +70,6 @@
     "@ai-sdk/google": "^4.0.87",
     "ai": "^7.0.127",
     "ai-sdk-ollama": "^4.3.0",
-    "pdf-parse": "^1.1.4",
     "zod": "^4.6.5"
   }
 }

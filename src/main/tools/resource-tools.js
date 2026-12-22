@@ -129,7 +129,7 @@ async function listChatResourcesTool(sessionId) {
   if (!sessionId) return 'ERROR: No active chat session specified.';
   const resources = store.getSessionResources(sessionId);
   if (!resources || resources.length === 0) {
-    return 'No file resources attached to this chat session yet.';
+    return 'No past conversation is attached to this chat. Use search_memory to search the user\'s history.';
   }
 
   const items = resources.map((r, i) => {
@@ -139,16 +139,16 @@ async function listChatResourcesTool(sessionId) {
       r.lineCount ? `${r.lineCount} lines` : null,
       r.charCount ? `${r.charCount.toLocaleString()} chars` : null,
       r.truncated ? 'truncated at storage cap' : null,
-      r.noText ? 'NO READABLE TEXT (likely scanned)' : null
+      r.noText ? 'EMPTY' : null
     ].filter(Boolean).join(', ');
     const outline = formatOutline(r.outline, 700);
     return `[Resource ${i + 1}] "${r.name}" (${r.ext || 'file'}) — ${details}` +
       (outline ? `\n  Outline:\n${outline}` : '');
   });
 
-  return `Attached Chat Session Resources (${resources.length} file(s)):\n${items.join('\n')}\n\n` +
-    `To read a file call read_chat_resource with file_name plus ONE of: pages="1-5,8" / page (PDFs & documents; several pages per call are fine), ` +
-    `start_line+end_line (code & text), or search_query (find relevant passages).`;
+  return `Past conversations attached to this chat (${resources.length}):\n${items.join('\n')}\n\n` +
+    `To read one, call read_chat_resource with file_name plus ONE of: pages="1-5,8" / page (several pages per call are fine), ` +
+    `start_line+end_line, or search_query (find relevant passages).`;
 }
 
 // ─── Overview (no page/line/search given) ────────────────────────────────────
@@ -606,13 +606,12 @@ async function readChatResourceTool(sessionId, args = {}, ctx = {}) {
   const meta = resolved.resource;
 
   if (meta.noText) {
-    return `"${meta.name}" has no extractable text (it is probably a scanned/image-only PDF). ` +
-      `Tell the user it needs OCR; do not guess its contents.`;
+    return `"${meta.name}" is empty. Tell the user; do not guess its contents.`;
   }
 
   const pages = loadPages(sessionId, meta);
   if (!pages) {
-    return `ERROR: The stored content of "${meta.name}" is missing. Ask the user to attach the file again.`;
+    return `ERROR: The stored content of "${meta.name}" is missing. Ask the user to attach the conversation again with "Ask about this" in the Memory view.`;
   }
 
   if (toInt(args.start_line) !== null || toInt(args.end_line) !== null) return readLines(meta, pages, args);

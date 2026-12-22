@@ -1,13 +1,13 @@
 // Copyright (C) 2026 Makarious Robert
 // SPDX-License-Identifier: AGPL-3.0-or-later
-const { ipcMain: electronIpcMain, dialog, BrowserWindow, shell, app, clipboard, nativeImage } = require('electron');
+const { ipcMain: electronIpcMain, BrowserWindow, shell, app } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { parseAnyExport } = require('./parser/chatgpt-parser');
-const { parseDocumentFile, parseTextContent } = require('./parser/document-parser');
+const { parseTextContent } = require('./parser/document-parser');
 const resourceTools = require('./tools/resource-tools');
 
-/** Index an attached file for search in the background, so the first question about it is fast. */
+/** Index an attached conversation for search in the background, so the first question about it is fast. */
 function indexInBackground(sessionId, resource) {
   resourceTools.indexResource(sessionId, resource).catch(() => {});
 }
@@ -21,16 +21,13 @@ const { getMemory } = require('./memory');
 const mcpConnect = require('./mcp/connect');
 const { getHardware } = require('./hardware');
 const { tokenize } = require('./memory/bm25');
-const { computeWrapped } = require('./memory/wrapped');
 const { LiveSync } = require('./sync/live-sync');
 
-let activeWorkspacePath = null;
 // Answers being written, by chat — so the Stop button can stop one
 const activeRuns = new Map(); // sessionId → AbortController
-const pendingPermissions = new Map();
 
-// Every IPC route can read local files, run tools, or approve its own tool
-// permissions, so only our own bundled UI page may call them — never some
+// Every IPC route reads or changes the user's memory and chats, so only our
+// own bundled UI page may call them — never some
 // other page that ended up in a window (see the navigation lock in index.js).
 const TRUSTED_PAGE_URL = pathToFileURL(path.join(__dirname, '..', 'renderer', 'index.html')).href.toLowerCase();
 
@@ -125,25 +122,10 @@ function isContinuationRequest(userText, history) {
 
 function registerIpcHandlers() {
 
-  // Session Resource handlers
+  // Past conversations attached to a chat ("Ask about this")
   ipcMain.handle('resource:list', async (event, sessionId) => {
     try {
       return { success: true, resources: store.getSessionResources(sessionId) };
-    } catch (err) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  // Parse + store entirely in the main process, from a file path. Only lightweight
-  // metadata goes back to the renderer (previously the whole extracted text made a
-  // round trip main → renderer → main).
-  ipcMain.handle('resource:add', async (event, sessionId, filePath) => {
-    try {
-      const parsed = await parseDocumentFile(filePath);
-      if (!parsed.success) return { success: false, error: parsed.error };
-      const { resource, reused } = store.addSessionResource(sessionId, parsed);
-      if (!reused) indexInBackground(sessionId, resource);
-      return { success: true, resource, reused, warning: parsed.warning || null };
     } catch (err) {
       return { success: false, error: err.message };
     }
@@ -156,38 +138,6 @@ function registerIpcHandlers() {
     } catch (err) {
       return { success: false, error: err.message };
     }
-  });
-
-  // Workspace handlers
-  ipcMain.handle('workspace:select', async () => {
-    try {
-      const result = await dialog.showOpenDialog({
-        title: 'Select Workspace Folder',
-        properties: ['openDirectory']
-      });
-      if (!result.canceled && result.filePaths.length > 0) {
-        activeWorkspacePath = result.filePaths[0];
-        return { success: true, workspacePath: activeWorkspacePath };
-      }
-      return { success: false, canceled: true };
-    } catch (err) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('workspace:get', async () => {
-    return { success: true, workspacePath: activeWorkspacePath };
-  });
-
-  ipcMain.handle('workspace:clear', async () => {
-    activeWorkspacePath = null;
-    return { success: true };
-  });
-
-  // Tool Permission Response listener from Renderer UI
-  ipcMain.on('tool:permission-response', (event, { requestId, approved }) => {
-    const resolver = pendingPermissions.get(requestId);
-    if (resolver) resolver(Boolean(approved)); // removes itself from pendingPermissions
   });
 
   ipcMain.handle('ollama:check', async () => {
@@ -284,9 +234,8 @@ function registerIpcHandlers() {
 
   ipcMain.handle('ollama:open-download-page', () => shell.openExternal(ollamaInstaller.DOWNLOAD_PAGE));
 
-  // ── Cloud models: Gemini, ChatGPT, Claude (the user's own API keys) ──
+  // ── Cloud models: Gemini (the user's own API key) ──
   // The key goes main-ward only: the window learns whether one is set, never the key.
-  // The keys go main-ward only: the window learns whether one is set, never the key.
   ipcMain.handle('cloud:status', () => cloud.status());
   ipcMain.handle('cloud:set-key', async (event, provider, key) => {
     try {
@@ -297,11 +246,6 @@ function registerIpcHandlers() {
     }
   });
   ipcMain.handle('cloud:clear-key', async (event, provider) => { cloud.clearKey(provider); return { success: true, providers: await cloud.status() }; });
-
-  // Whether a model may search the web (with Search on): capable local models (14B+) and cloud models
-  ipcMain.handle('model:can-search', async (event, modelName) => {
-    try { return { success: true, canSearch: await ollama.modelCanSearch(modelName) }; } catch { return { success: true, canSearch: false }; }
-  });
 
   ipcMain.handle('ollama:list-models', async () => {
     try { return { success: true, models: await ollama.listModels() }; }
@@ -383,42 +327,6 @@ function registerIpcHandlers() {
   ipcMain.handle('sync:set', (event, source, on) => {
     try { return { success: true, ...liveSync.setEnabled(String(source), Boolean(on)) }; }
     catch (err) { return { success: false, error: err.message }; }
-  });
-
-  // Wrapped: the year in numbers, computed here from the memory
-  ipcMain.handle('wrapped:get', (event, year) => {
-    try { return { success: true, ...computeWrapped(memory.allThreads(), { year: Number(year) || null }) }; }
-    catch (err) { return { success: false, error: err.message }; }
-  });
-  // The share image the window drew: saved where the user chooses, or copied
-  const pngFrom = (dataUrl) => {
-    const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
-    if (!m || m[1].length > 20 * 1024 * 1024) throw new Error('Not a PNG image.');
-    return Buffer.from(m[1], 'base64');
-  };
-  ipcMain.handle('wrapped:save-image', async (event, dataUrl, year) => {
-    try {
-      const png = pngFrom(dataUrl);
-      const win = BrowserWindow.fromWebContents(event.sender);
-      const { canceled, filePath } = await dialog.showSaveDialog(win, {
-        title: 'Save your Wrapped image',
-        defaultPath: path.join(app.getPath('pictures'), `${`Athar Wrapped ${Number(year) || ''}`.trim()}.png`),
-        filters: [{ name: 'PNG image', extensions: ['png'] }]
-      });
-      if (canceled || !filePath) return { success: false, canceled: true };
-      require('fs').writeFileSync(filePath, png);
-      return { success: true, filePath };
-    } catch (err) { return { success: false, error: err.message }; }
-  });
-  ipcMain.handle('wrapped:copy-image', (event, dataUrl) => {
-    try {
-      clipboard.writeImage(nativeImage.createFromBuffer(pngFrom(dataUrl)));
-      return { success: true };
-    } catch (err) { return { success: false, error: err.message }; }
-  });
-  ipcMain.handle('wrapped:show-file', (event, filePath) => {
-    if (typeof filePath === 'string' && filePath.toLowerCase().endsWith('.png')) shell.showItemInFolder(filePath);
-    return { success: true };
   });
 
   ipcMain.handle('memory:import', async (event, filePath) => {
@@ -538,7 +446,7 @@ function registerIpcHandlers() {
     return { success: Boolean(controller) };
   });
 
-  ipcMain.handle('chat:send', async (event, sessionId, userText, modelName, images = [], documents = [], options = {}) => {
+  ipcMain.handle('chat:send', async (event, sessionId, userText, modelName, documents = []) => {
     // Background memory indexing competes with the chat model for the GPU —
     // pause it while answering, resume (and index this chat) afterwards.
     memory.pause();
@@ -553,7 +461,7 @@ function registerIpcHandlers() {
       // Attachment-only message: give the model an actual request to act on
       if (!userText.trim() && documents && documents.length > 0) {
         effectiveUserText = `I attached: ${documents.map((d) => d.name).join(', ')}. ` +
-          `Read ${documents.length > 1 ? 'them' : 'it'} and give me a clear summary of what ${documents.length > 1 ? 'they contain' : 'it contains'}.`;
+          `Summarize what we discussed there and what was decided.`;
       }
 
       if (isContinuation) {
@@ -566,15 +474,13 @@ function registerIpcHandlers() {
         }
       }
 
-      store.appendMessage(sessionId, 'user', userText, images, documents);
+      store.appendMessage(sessionId, 'user', userText, [], documents);
 
-      // Fetch full active chat history (prior turns + new user message), with
-      // image data: a vision model needs the images from earlier turns too.
-      const currentSession = store.getSession(sessionId, { withImages: true });
+      // The whole chat so far (prior turns + the new message)
+      const currentSession = store.getSession(sessionId);
       const activeHistory = currentSession ? currentSession.messages : [];
 
       const chosenModel = modelName || ollama.DEFAULT_MODEL;
-      const effectiveWorkspace = activeWorkspacePath;
 
       // Memory search: passages from past conversations (imported and in-app,
       // except this chat) relevant to THIS message. The relevance gate means
@@ -609,41 +515,11 @@ function registerIpcHandlers() {
       const controller = new AbortController();
       activeRuns.set(sessionId, controller);
       const steps = []; // the "Thought process" steps, saved with the answer
-      let webSources = []; // the web pages the answer may cite as [1], [2]…
 
       // Mirrors what the renderer is showing: tokens append, a `reset` status
       // clears (a new agent step started, so the earlier text wasn't the answer).
       // Only used as a fallback if generate() somehow returns nothing.
       let visibleReply = '';
-
-      // Asks the user in the window. Answered "no" (and the prompt closed) when they
-      // press Stop or don't answer within 5 minutes: before, Stop left the prompt up
-      // and the answer waiting until the timeout.
-      const onRequestPermission = ({ toolName, args }) => {
-        if (controller.signal.aborted) return Promise.resolve(false);
-        return new Promise((resolve) => {
-          const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-          const finish = (approved, { closePrompt = false } = {}) => {
-            if (!pendingPermissions.has(requestId)) return;
-            pendingPermissions.delete(requestId);
-            clearTimeout(timer);
-            controller.signal.removeEventListener('abort', onStop);
-            if (closePrompt && !event.sender.isDestroyed()) event.sender.send('tool:permission-cancel', { requestId });
-            resolve(approved);
-          };
-          const onStop = () => finish(false, { closePrompt: true });
-          const timer = setTimeout(onStop, 5 * 60 * 1000);
-          controller.signal.addEventListener('abort', onStop, { once: true });
-          pendingPermissions.set(requestId, (approved) => finish(approved));
-
-          event.sender.send('tool:permission-request', {
-            requestId,
-            toolName,
-            args,
-            workspaceDir: effectiveWorkspace
-          });
-        });
-      };
 
       let finalText = '';
       try {
@@ -658,16 +534,12 @@ function registerIpcHandlers() {
           },
           (statusMessage) => {
             if (statusMessage && statusMessage.type === 'reset') visibleReply = '';
-            else if (statusMessage && statusMessage.type === 'web-sources') webSources = statusMessage.sources || [];
             else if (statusMessage && statusMessage.type !== 'progress' && statusMessage.text) steps.push(statusMessage.text);
             send('chat:status', { status: statusMessage });
           },
-          images,
-          effectiveWorkspace,
-          onRequestPermission,
           documents,
           sessionId,
-          { searchOn: Boolean(options && options.searchOn), continuation: isContinuation, signal: controller.signal }
+          { continuation: isContinuation, signal: controller.signal }
         );
       } catch (err) {
         if (!controller.signal.aborted) throw err;
@@ -697,12 +569,12 @@ function registerIpcHandlers() {
       // cited ([M1]…), so the source chips survive reopening the chat.
       const cited = citedRefs(reply);
       const sources = memorySources.map((s) => ({ ...s, cited: cited.has(s.ref) }));
-      store.appendMessage(sessionId, 'assistant', reply, [], [], { sources, steps, stopped, webSources });
+      store.appendMessage(sessionId, 'assistant', reply, [], [], { sources, steps, stopped });
 
       const updated = store.getSession(sessionId);
       event.sender.send('chat:session-updated', { id: sessionId, title: updated.title });
 
-      return { success: true, reply, sources, steps, stopped, webSources };
+      return { success: true, reply, sources, steps, stopped };
     } catch (err) {
       console.error('chat:send error:', err);
       return { success: false, error: err.message };

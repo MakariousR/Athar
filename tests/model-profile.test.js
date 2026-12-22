@@ -32,23 +32,13 @@ test('size and architecture are read from Ollama\'s model description', () => {
   assert.strictEqual(mp.kvBytesPerToken(mp.architecture(qwen7b), 7.6), 2 * 28 * 4 * 128 * 2, 'qwen2.5-7B: ~57 KB per token');
 });
 
-test('helper level: small models guided, ~14B and up light; override with ATHAR_ASSIST', () => {
-  assert.strictEqual(mp.chooseLevel(7.6, ''), 'guided');
-  assert.strictEqual(mp.chooseLevel(14.8, ''), 'light');
-  assert.strictEqual(mp.chooseLevel(null, ''), 'guided', 'unknown size: guided');
-  assert.strictEqual(mp.chooseLevel(7.6, 'light'), 'light');
-  assert.strictEqual(mp.chooseLevel(70, 'guided'), 'guided');
-});
-
 test('context size fits the computer: 7B in 16 GB keeps 16K; bigger models get less; never more than the model supports', () => {
-  const p7 = mp.buildProfile(qwen7b, 4.7 * GB, { totalMemory: 16 * GB, override: '', assistOverride: '' });
+  const p7 = mp.buildProfile(qwen7b, 4.7 * GB, { totalMemory: 16 * GB, override: '' });
   assert.strictEqual(p7.numCtx, 16384, 'your PC with qwen2.5-coder:7b: unchanged');
-  assert.strictEqual(p7.level, 'guided');
   assert.strictEqual(p7.tools, true);
-  const p14 = mp.buildProfile(qwen14b, 9 * GB, { totalMemory: 16 * GB, override: '', assistOverride: '' });
+  const p14 = mp.buildProfile(qwen14b, 9 * GB, { totalMemory: 16 * GB, override: '' });
   assert(p14.numCtx < 16384, `14B in 16 GB: ${p14.numCtx}`);
-  assert.strictEqual(p14.level, 'light');
-  const p14big = mp.buildProfile(qwen14b, 9 * GB, { totalMemory: 64 * GB, override: '', assistOverride: '' });
+  const p14big = mp.buildProfile(qwen14b, 9 * GB, { totalMemory: 64 * GB, override: '' });
   assert.strictEqual(p14big.numCtx, 16384, '14B with 64 GB: full size');
   assert.strictEqual(mp.buildProfile(tiny, 0.8 * GB, { totalMemory: 64 * GB, override: '' }).numCtx, 8192, 'capped at the model\'s own maximum');
   assert.strictEqual(mp.chooseNumCtx({ sizeBytes: 4 * GB, kvPerToken: 60000, totalMemory: 16 * GB, override: '6000' }), 6000, 'OLLAMA_NUM_CTX wins');
@@ -110,7 +100,7 @@ test('with a graphics card the model fits on, its memory decides the context siz
   // On the card the cache is in the card's memory: little RAM doesn't shrink it
   assert.strictEqual(mp.chooseNumCtx({ sizeBytes: 1.9 * GB, kvPerToken: kv3b, maxContext: 32768, totalMemory: 4 * GB, vramBytes: 24 * GB, override: '' }), 16384);
   // 14B in 16 GB RAM got less than 16K (test above); on a 16 GB card it all fits
-  const p = mp.buildProfile(qwen14b, 9 * GB, { totalMemory: 16 * GB, vramBytes: 16 * GB, override: '', assistOverride: '' });
+  const p = mp.buildProfile(qwen14b, 9 * GB, { totalMemory: 16 * GB, vramBytes: 16 * GB, override: '' });
   assert.strictEqual(p.numCtx, 16384, 'buildProfile passes the card\'s memory on');
 });
 

@@ -6,10 +6,8 @@
  * The tool-using answer loop, built on the Vercel AI SDK ("ai") + the
  * ai-sdk-ollama provider (Ollama's native tool-calling API).
  *
- * Every tool the model can call is READ-ONLY: web search/fetch, the time,
- * the chat's attached files, and — when the user has picked a project
- * folder — reading/listing/searching that folder and viewing git history.
- * Nothing here can change the user's files.
+ * Every tool the model can call is READ-ONLY: searching the user's memory,
+ * the time, and reading the past conversations attached to the chat.
  *
  * Small local models often PRINT a tool call as JSON text instead of making
  * a real structured call. That is recovered here (the call is run and the
@@ -22,12 +20,7 @@ const { ollama } = require('ai-sdk-ollama');
 const { z } = require('zod');
 const { createThinkFilter, stripThinking } = require('./model-profile');
 
-const ALL_KNOWN_TOOLS = [
-  'search_memory', 'web_search', 'fetch_web_page', 'get_current_time',
-  'list_chat_resources', 'read_chat_resource',
-  'read_file', 'list_directory', 'search_files',
-  'git_status', 'git_log', 'git_diff'
-];
+const ALL_KNOWN_TOOLS = ['search_memory', 'get_current_time', 'list_chat_resources', 'read_chat_resource'];
 
 /** One-line recap of a tool result for the progress log fed back to the model on retries. */
 function summarizeToolResult(name, text) {
@@ -41,11 +34,11 @@ function summarizeToolResult(name, text) {
  * "ERROR: …" strings instead of throwing, so the model sees failures as
  * tool results it can react to rather than the stream blowing up.
  */
-function buildToolSet({ executeTool, onStatus, workspaceDir, onRequestPermission, modelName, userText, web = null }) {
+function buildToolSet({ executeTool, onStatus }) {
   const def = (name, description, shape) => tool({
     description,
     inputSchema: z.object(shape),
-    execute: async (args) => executeTool(name, args, onStatus, workspaceDir, onRequestPermission, modelName, userText)
+    execute: async (args) => executeTool(name, args, onStatus)
   });
 
   const tools = {
@@ -55,60 +48,26 @@ function buildToolSet({ executeTool, onStatus, workspaceDir, onRequestPermission
       { query: z.string().describe('What to look for, in a few words') }),
     get_current_time: def('get_current_time', 'Returns the current local date and time.', {}),
     list_chat_resources: def('list_chat_resources',
-      'List the files attached to this chat (PDFs, text, code) with page counts and an outline of each.',
+      'List the past conversations attached to this chat, with page counts and an outline of each.',
       {}),
     // z.coerce.number(): small models often send "2" instead of 2 — accept both instead of failing the call.
     read_chat_resource: def('read_chat_resource',
-      'Read an attached file on demand. Give file_name plus ONE of: pages (e.g. "1-5" or "1-3,7,10-12" or "all" — read SEVERAL pages in one call) or page for documents/PDFs; ' +
-      'start_line+end_line for code/text; search_query to find the most relevant passages (searches all attached files if file_name is omitted). ' +
-      'With none of these you get the whole file if it is small, otherwise an outline and the first pages. ' +
+      'Read a past conversation attached to this chat. Give file_name plus ONE of: pages (e.g. "1-5" or "1-3,7,10-12" or "all" — read SEVERAL pages in one call) or page; ' +
+      'start_line+end_line; search_query to find the most relevant passages (searches every attached conversation if file_name is omitted). ' +
+      'With none of these you get the whole conversation if it is short, otherwise an outline and the first pages. ' +
       'Each call returns a limited amount; the reply says how to continue.',
       {
-        file_name: z.string().optional().describe('Attached file name, e.g. "report.pdf". Optional if only one file is attached.'),
+        file_name: z.string().optional().describe('Attached conversation name, as listed. Optional if only one is attached.'),
         pages: z.union([z.string(), z.number()]).optional().describe('Pages to read in ONE call: "1-5", "1-3,7,10-12", "all", or a single number. Prefer this for multi-page reading.'),
         page: z.coerce.number().int().optional().describe('1-based single page to read'),
         page_start: z.coerce.number().int().optional().describe('First page of a range'),
         page_end: z.coerce.number().int().optional().describe('Last page of a range'),
-        start_line: z.coerce.number().int().optional().describe('First line to read (code/text files)'),
-        end_line: z.coerce.number().int().optional().describe('Last line to read (code/text files)'),
+        start_line: z.coerce.number().int().optional().describe('First line to read'),
+        end_line: z.coerce.number().int().optional().describe('Last line to read'),
         char_offset: z.coerce.number().int().optional().describe('Continue a long page from this character offset (given in the previous reply)'),
-        search_query: z.string().optional().describe('Words or a question describing what to find inside the file(s)')
+        search_query: z.string().optional().describe('Words or a question describing what to find in the conversation(s)')
       })
   };
-
-  // The web: only for capable models (14B+ local, Gemini), and only while the user has Search on.
-  // Athar's own search (DuckDuckGo + reading pages), for every model: the model only reads and analyses the results.
-  if (web && web.tools) {
-    Object.assign(tools, {
-      web_search: def('web_search',
-        'Search the internet for current facts, news, prices, versions, people and events. Search for the subject in a few words, with names instead of "it"/"this".',
-        { query: z.string().describe('Concise search query') }),
-      fetch_web_page: def('fetch_web_page',
-        'Fetch and read the full content of a web page: a result from web_search, or a link the user gave.',
-        { url: z.string().describe('Full https:// URL of the page to fetch') })
-    });
-  }
-
-  // Project-folder tools exist only when the user has picked a folder. All read-only.
-  if (workspaceDir) {
-    Object.assign(tools, {
-      read_file: def('read_file',
-        'Read a text file inside the selected project folder. Big files are returned in parts; ' +
-        'the reply tells you the start_line to use for the next part.',
-        {
-          rel_path: z.string().describe('Relative path of file within the project folder'),
-          start_line: z.coerce.number().int().optional().describe('First line to read (default 1)'),
-          end_line: z.coerce.number().int().optional().describe('Last line to read (default: as much as fits)')
-        }),
-      list_directory: def('list_directory', 'List the contents of a directory inside the selected project folder.',
-        { rel_path: z.string().optional().describe('Relative directory path inside the project folder (default ".")') }),
-      search_files: def('search_files', 'Search for files by filename or text content within the project folder.',
-        { query: z.string().describe('Text or filename pattern to search for') }),
-      git_status: def('git_status', 'Show the git status of the project folder (read-only).', {}),
-      git_log: def('git_log', 'Show recent git commits of the project folder.', { count: z.coerce.number().int().optional() }),
-      git_diff: def('git_diff', 'Show uncommitted changes in the project folder.', {})
-    });
-  }
 
   return tools;
 }
@@ -146,8 +105,8 @@ function extractBalancedObject(text, start) {
 // accepts). Keys never contain quotes, so matching on them works even when a
 // value contains un-escaped quotes that break strict JSON.
 const KNOWN_ARG_KEYS = [
-  'rel_path', 'path', 'filepath', 'file', 'filename', 'dir', 'directory', 'folder',
-  'query', 'search', 'pattern', 'term', 'q', 'text', 'keyword', 'url', 'link', 'count',
+  'rel_path', 'path', 'file', 'filename', 'name', 'conversation',
+  'query', 'search', 'pattern', 'term', 'q', 'text', 'keyword',
   'file_name', 'pages', 'page', 'page_start', 'page_end', 'start_line', 'end_line', 'char_offset', 'search_query'
 ];
 const KNOWN_ARG_KEY_PATTERN = new RegExp(String.raw`(?:^|[\s{,])"(${KNOWN_ARG_KEYS.join('|')})"\s*:\s*`, 'g');
@@ -265,25 +224,20 @@ async function runAgentLoop({
   systemContent,
   messages,               // prior turns as ModelMessages
   userText,
-  workspaceDir,
   executeTool,
   onToken   = () => {},
   onStatus  = () => {},
-  onRequestPermission = null,
   maxSteps  = 40,         // bounds the SDK's own tool-call → continue loop within one call
   maxTotalMs = 600000,    // hard time limit per call (becomes an AbortSignal inside the SDK)
-  needsWorkspaceRead = false, // question is explicitly about the project folder → nudge once if no tool was used
   useTools = true,            // false for models without tool calling (Ollama rejects tools for them)
   model = ollama(modelName),  // overridable for tests
   onError = () => {},
   fallbackRetriesLeft = 3,    // retries for "printed a tool call as text"
-  continueRetriesLeft = 1,    // nudges when a project question was answered without looking
   progressLogSoFar = [],      // "tool → result" recap across retries, fed back to the model
   abortSignal = undefined,    // the Stop button
-  maxRetries = undefined,     // the SDK's own retries of a failed request (default: 2)
-  web = null                  // { tools: true }: Athar's web search this turn (see buildToolSet)
+  maxRetries = undefined      // the SDK's own retries of a failed request (default: 2)
 }) {
-  const tools = useTools ? buildToolSet({ executeTool, onStatus, workspaceDir, onRequestPermission, modelName, userText, web }) : {};
+  const tools = useTools ? buildToolSet({ executeTool, onStatus }) : {};
   const toolNames = Object.keys(tools);
 
   // The SDK reports stream failures (e.g. Ollama's "model does not support
@@ -363,11 +317,10 @@ async function runAgentLoop({
     clearInterval(heartbeat);
   }
 
-  let finalText, stepMessages, toolCallsSoFar, toolResultsSoFar;
+  let finalText, stepMessages, toolResultsSoFar;
   try {
     finalText = stripThinking(await result.text);
     stepMessages = await result.responseMessages;
-    toolCallsSoFar = await result.toolCalls;
     toolResultsSoFar = await result.toolResults;
   } catch (err) {
     // Replace the SDK's generic "No output generated" with the actual cause.
@@ -390,9 +343,9 @@ async function runAgentLoop({
   ];
 
   const retry = (followUpContent, overrides) => runAgentLoop({
-    modelName, systemContent, userText, workspaceDir, executeTool,
-    onToken, onStatus, onRequestPermission, maxSteps, maxTotalMs, needsWorkspaceRead, useTools,
-    model, onError, fallbackRetriesLeft, continueRetriesLeft, abortSignal, maxRetries, web,
+    modelName, systemContent, userText, executeTool,
+    onToken, onStatus, maxSteps, maxTotalMs, useTools,
+    model, onError, fallbackRetriesLeft, abortSignal, maxRetries,
     messages: [...messages, ...stepMessages, { role: 'user', content: followUpContent }],
     ...overrides
   });
@@ -410,7 +363,7 @@ async function runAgentLoop({
 
     const executed = [];
     for (const fake of fakes) {
-      const out = await executeTool(fake.name, fake.args, onStatus, workspaceDir, onRequestPermission, modelName, userText);
+      const out = await executeTool(fake.name, fake.args, onStatus);
       const outText = typeof out === 'string' ? out : JSON.stringify(out);
       executed.push({ name: fake.name, result: outText });
     }
@@ -424,19 +377,6 @@ async function runAgentLoop({
       `${resultsSummary}\n\n[Now answer the user's request: "${userText}" clearly and directly using these results. ` +
       `Do not apologize or mention tool calls. If you truly need another tool, call it properly.]`,
       { fallbackRetriesLeft: fallbackRetriesLeft - 1, progressLogSoFar: progressWithFakes }
-    );
-    return { text: retryResult.text };
-  }
-
-  // A question explicitly about the project folder answered without looking at
-  // it: nudge once to actually read the files instead of guessing.
-  const anyToolCalled = toolCallsSoFar.length > 0 || progressLog.length > 0;
-  if (continueRetriesLeft > 0 && needsWorkspaceRead && !anyToolCalled && finalText && finalText.trim()) {
-    onStatus({ icon: '🔁', text: 'Checking the project files before answering…' });
-    const retryResult = await retry(
-      `You have not looked at the project folder yet for the request: "${userText}". ` +
-      `Call list_directory, read_file or search_files now to read the actual files, then answer.`,
-      { continueRetriesLeft: continueRetriesLeft - 1, progressLogSoFar: progressLog }
     );
     return { text: retryResult.text };
   }

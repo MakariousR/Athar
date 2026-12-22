@@ -91,32 +91,6 @@
     </div>
   </div>
 
-  <!-- MAIN APP -->
-  <!-- TOOL PERMISSION MODAL -->
-  <div id="permissionModal" class="permission-modal hidden">
-    <div class="permission-card">
-      <div class="permission-header">
-        <span class="permission-icon">🔒</span>
-        <span class="permission-title">Tool Permission Required</span>
-      </div>
-      <p id="permSub" class="permission-sub">The AI model is asking for permission:</p>
-      
-      <div class="permission-details">
-        <div class="permission-field"><span class="field-label">Tool:</span> <span id="permToolName" class="field-val"></span></div>
-        <div class="permission-field"><span class="field-label">Target:</span> <span id="permTarget" class="field-val"></span></div>
-        <div id="permPreviewBlock" class="perm-preview-block hidden">
-          <span class="field-label">Details / Content:</span>
-          <pre id="permContent" class="perm-content-box"></pre>
-        </div>
-      </div>
-
-      <div class="permission-actions">
-        <button id="permDenyBtn" class="secondary-btn perm-btn deny-btn">❌ Deny</button>
-        <button id="permApproveBtn" class="primary-btn perm-btn approve-btn">✅ Approve</button>
-      </div>
-    </div>
-  </div>
-
   <!-- SETTINGS MODAL (PRIVATE WINDOW) -->
   <div id="settingsModal" class="settings-modal hidden">
     <div class="settings-backdrop"></div>
@@ -188,7 +162,7 @@
           <h3>Cloud models <span class="settings-optional">optional</span></h3>
           <p class="settings-desc">Use Google's Gemini models with your own API key. They then appear in the model list above.</p>
           <div id="cloudProviders" class="cloud-providers"></div>
-          <p class="settings-desc cloud-privacy">With a Gemini model, your question, the conversation and the related excerpts from your memory and attached files are sent to Google.
+          <p class="settings-desc cloud-privacy">With a Gemini model, your question, the conversation and the related excerpts from your memory are sent to Google.
             On Google's free plan, Google may use what you send to improve its products. Local models keep everything on this computer.</p>
         </section>
 
@@ -204,19 +178,6 @@
           <p class="settings-desc">Let Claude Desktop or Claude Code search your past chats from Athar, with your own Claude plan. Claude can then look up what you discussed before when it helps.</p>
           <div id="mcpApps" class="cloud-providers"></div>
           <p class="settings-desc cloud-privacy">Your history stays on this computer. Claude receives only the excerpts and conversations it looks up, and they're then handled like the rest of your Claude chat.</p>
-        </section>
-
-        <section class="settings-section">
-          <h3>Project folder</h3>
-          <p class="settings-desc">Let the assistant read a folder and its Git history to answer questions about it. It can never change your files.</p>
-          <div id="workspaceZone" class="workspace-zone" role="button" tabindex="0" title="Choose a project folder (read-only)">
-            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-            <span id="workspaceText">Choose a folder…</span>
-            <button id="clearWorkspaceBtn" class="icon-action clear-ws-btn hidden" title="Stop using this folder" aria-label="Stop using this folder">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-            </button>
-          </div>
-          <p id="workspaceNote" class="workspace-note hidden"></p>
         </section>
 
         <footer class="settings-about">
@@ -247,30 +208,6 @@
     </div>
   </div>
 
-  <!-- WRAPPED: the year with AI, as a short story of cards -->
-  <div id="wrappedModal" class="wrapped-modal hidden" role="dialog" aria-labelledby="wrappedHeading">
-    <div class="wrapped-shell">
-      <div class="wrapped-top">
-        <span id="wrappedHeading" class="wrapped-brand">Athar Wrapped</span>
-        <select id="wrappedYear" class="model-select wrapped-year" title="Choose a year"></select>
-        <span class="wrapped-spacer"></span>
-        <button id="wrappedCloseBtn" class="icon-action" title="Close (Esc)" aria-label="Close">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-        </button>
-      </div>
-      <div class="wrapped-stage">
-        <button id="wrappedPrev" class="wrapped-arrow" title="Previous (←)" aria-label="Previous">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
-        </button>
-        <div id="wrappedCard" class="wrapped-card" aria-live="polite"></div>
-        <button id="wrappedNext" class="wrapped-arrow" title="Next (→)" aria-label="Next">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
-        </button>
-      </div>
-      <div id="wrappedDots" class="wrapped-dots" role="tablist" aria-label="Cards"></div>
-    </div>
-  </div>
-
   <div id="appShell" class="app-shell hidden">
 
     <aside id="sidebar" class="sidebar">
@@ -286,10 +223,6 @@
         <button id="navMemoryBtn" class="nav-item" title="Search and browse your past conversations">
           <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
           <span>Memory</span>
-        </button>
-        <button id="navWrappedBtn" class="nav-item" title="Your year with AI, in numbers">
-          <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z"/></svg>
-          <span>Wrapped</span>
         </button>
       </nav>
 
@@ -313,7 +246,7 @@
         </div>
         <p id="importStatus" class="import-status hidden"></p>
         <button class="text-btn export-guide-link" type="button" data-doc="export-guide">How do I export my chats?</button>
-        <button id="sidebarSettingsBtn" class="nav-item" title="Model and project folder">
+        <button id="sidebarSettingsBtn" class="nav-item" title="Model, live sync and Claude">
           <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
           <span>Settings</span>
         </button>
@@ -413,7 +346,7 @@
 
       <div id="chatView" class="chat-view hidden">
         <div id="sessionResourcesBar" class="session-resources-bar hidden">
-          <span class="resources-label">Files in this chat</span>
+          <span class="resources-label">Conversations in this chat</span>
           <div id="sessionResourcesList" class="session-resources-list"></div>
         </div>
         <div id="messageList" class="message-list"></div>
@@ -421,28 +354,15 @@
 
         <!-- Shown in an empty chat: greeting + composer float in the middle -->
         <div id="chatWelcome" class="chat-welcome hidden">
-          <h2 class="chat-welcome-title">What can I help with?</h2>
-          <p class="chat-welcome-sub">I remember your past chats from ChatGPT, Claude, Gemini and this app.</p>
+          <h2 class="chat-welcome-title">What do you want to remember?</h2>
+          <p class="chat-welcome-sub">Ask about anything you discussed with ChatGPT, Claude, Gemini, your coding agents or in Athar.</p>
         </div>
 
         <div class="composer-wrap">
           <div class="input-container composer" id="inputContainer">
-            <div id="imagePreviewBar" class="image-preview-bar hidden"></div>
             <div id="docPreviewBar" class="doc-preview-bar hidden"></div>
-            <textarea id="messageInput" placeholder="Message Athar…" rows="1" dir="auto"></textarea>
+            <textarea id="messageInput" placeholder="Ask about your past chats…" rows="1" dir="auto"></textarea>
             <div class="composer-actions">
-              <button id="attachDocBtn" class="icon-action" title="Attach files (PDF, text, code)" aria-label="Attach files">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg>
-              </button>
-              <input type="file" id="documentFileInput" accept=".pdf,.txt,.md,.py,.js,.ts,.html,.css,.json,.csv,.c,.cpp,.h,.java,.rs,.go,.sh,.yaml,.yml,.xml,.sql,.log,text/*,application/pdf" multiple class="hidden" />
-              <button id="attachImgBtn" class="icon-action hidden" title="Attach an image" aria-label="Attach an image">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5.5-5.5L6 20"/></svg>
-              </button>
-              <input type="file" id="imageFileInput" accept="image/*" class="hidden" />
-              <button id="webSearchToggle" class="composer-chip" type="button" aria-pressed="false">
-                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg>
-                <span>Search</span>
-              </button>
               <span class="composer-spacer"></span>
               <button id="sendBtn" class="send-btn" title="Send (Enter)" aria-label="Send" disabled>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>
@@ -461,6 +381,5 @@
   <script src="vendor/katex/katex.min.js"></script>
   <script src="model-catalog.js"></script>
   <script src="chat.js"></script>
-  <script src="wrapped.js"></script>
 </body>
 </html>

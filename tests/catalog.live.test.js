@@ -14,7 +14,7 @@ const names = catalog.map((m) => m.name);
 const defaultModel = (src.match(/const CHAT_MODEL\s*=\s*'([^']+)'/) || [])[1];
 
 test('model list was found', () => {
-  assert(names.length >= 10, `only ${names.length} models found`);
+  assert(names.length >= 3, `only ${names.length} models found`);
   assert(names.includes(defaultModel), `default model ${defaultModel} missing from the list`);
 });
 

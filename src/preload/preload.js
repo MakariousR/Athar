@@ -5,7 +5,6 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('api', {
   getFilePath: (file) => webUtils.getPathForFile(file),
   listResources: (sessionId) => ipcRenderer.invoke('resource:list', sessionId),
-  addResource: (sessionId, filePath) => ipcRenderer.invoke('resource:add', sessionId, filePath),
   removeResource: (sessionId, resourceId) => ipcRenderer.invoke('resource:remove', sessionId, resourceId),
 
   // Memory (imported + in-app conversation history)
@@ -31,12 +30,6 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('sync:synced', (_e, result) => cb(result));
   },
 
-  // Wrapped: the year in numbers, and its share image
-  wrapped: (year) => ipcRenderer.invoke('wrapped:get', year),
-  wrappedSaveImage: (dataUrl, year) => ipcRenderer.invoke('wrapped:save-image', dataUrl, year),
-  wrappedCopyImage: (dataUrl) => ipcRenderer.invoke('wrapped:copy-image', dataUrl),
-  wrappedShowFile: (filePath) => ipcRenderer.invoke('wrapped:show-file', filePath),
-
   onMemoryProgress: (cb) => {
     ipcRenderer.removeAllListeners('memory:progress');
     ipcRenderer.on('memory:progress', (_e, stats) => cb(stats));
@@ -55,7 +48,6 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('ollama:install-progress', (_e, progress) => cb(progress));
   },
   listModels: () => ipcRenderer.invoke('ollama:list-models'),
-  modelCanSearch: (modelName) => ipcRenderer.invoke('model:can-search', modelName),
   // Cloud models (Gemini) with the user's own API key: a key is sent once to be saved, never read back
   cloudStatus: () => ipcRenderer.invoke('cloud:status'),
   cloudSetKey: (provider, key) => ipcRenderer.invoke('cloud:set-key', provider, key),
@@ -76,30 +68,13 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('ollama:pull-progress', (_e, status) => cb(status));
   },
 
-  selectWorkspace: () => ipcRenderer.invoke('workspace:select'),
-  getWorkspace: () => ipcRenderer.invoke('workspace:get'),
-  clearWorkspace: () => ipcRenderer.invoke('workspace:clear'),
-
-  onToolPermissionRequest: (cb) => {
-    ipcRenderer.removeAllListeners('tool:permission-request');
-    ipcRenderer.on('tool:permission-request', (_e, data) => cb(data));
-  },
-  // A request that no longer needs an answer (Stop pressed, or it timed out)
-  onToolPermissionCancel: (cb) => {
-    ipcRenderer.removeAllListeners('tool:permission-cancel');
-    ipcRenderer.on('tool:permission-cancel', (_e, data) => cb(data));
-  },
-  respondToolPermission: (requestId, approved) => {
-    ipcRenderer.send('tool:permission-response', { requestId, approved });
-  },
-
   chatList: () => ipcRenderer.invoke('chat:list'),
   chatCreate: () => ipcRenderer.invoke('chat:create'),
   chatGet: (id) => ipcRenderer.invoke('chat:get', id),
   chatDelete: (id) => ipcRenderer.invoke('chat:delete', id),
-  // The main process owns the memory and the project folder; only the message goes over IPC.
-  chatSend: (sessionId, userText, modelName, images = [], documents = [], options = {}) =>
-    ipcRenderer.invoke('chat:send', sessionId, userText, modelName, images, documents, options),
+  // The main process owns the memory; only the message (and any attached past conversations) goes over IPC.
+  chatSend: (sessionId, userText, modelName, documents = []) =>
+    ipcRenderer.invoke('chat:send', sessionId, userText, modelName, documents),
 
   chatStop: (sessionId) => ipcRenderer.invoke('chat:stop', sessionId),
   // Streamed updates carry { sessionId, … } so they reach the right chat

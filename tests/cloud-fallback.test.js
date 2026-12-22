@@ -135,7 +135,7 @@ test('every Gemini model at its limit: a plain message; a bad key: no switching'
   }
 });
 
-test('Search on: every Gemini model uses Athar\'s own web search, never Google Search', async () => {
+test('a Gemini model gets the same read-only memory tools as a local one', async () => {
   gemini._internals.resetUnavailable();
   await gemini.setKey('gemini', 'AIzaSyD-test_key_1234567890abcdefghij', { fetchImpl: async () => ({ ok: true, status: 200,
     json: async () => ({ models: [{ name: 'models/gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite', supportedGenerationMethods: ['generateContent'] }] }) }) });
@@ -143,23 +143,15 @@ test('Search on: every Gemini model uses Athar\'s own web search, never Google S
   const model = new MockLanguageModelV4({
     doStream: async (opts) => {
       seenTools.push((opts.tools || []).map((t) => t.name));
-      return answering('Gold is about $3,900 an ounce today (Reuters, 2 Oct 2026).').doStream(opts);
+      return answering('You chose PostgreSQL [M1].').doStream(opts);
     }
   });
   const original = gemini.createModel;
   gemini.createModel = () => model;
   try {
-    const text = await client.generate('What is the price of gold today?', null, [], 'gemini/gemini-3.5-flash-lite', () => {}, () => {},
-      [], null, null, [], null, { searchOn: true });
-    assert(seenTools[0].includes('web_search') && seenTools[0].includes('fetch_web_page') && seenTools[0].includes('search_memory'), JSON.stringify(seenTools[0]));
-    assert(!seenTools.flat().some((n) => /google_search|url_context/.test(n)), 'no Google Search, on any request');
-    assert(/Reuters/.test(text) && !/training data/.test(text), 'searched: no "training data" note');
-
-    // Search off: no web tools at all, and the answer says how old its information is
-    seenTools.length = 0;
-    const off = await client.generate('What is the price of gold today?', null, [], 'gemini/gemini-3.5-flash-lite', () => {}, () => {});
-    assert(!seenTools[0].some((n) => /web_search|fetch_web_page|google_search/.test(n)), JSON.stringify(seenTools[0]));
-    assert(/training data/.test(off), off);
+    const text = await client.generate('What did I decide about the database?', null, [], 'gemini/gemini-3.5-flash-lite', () => {}, () => {});
+    assert.deepStrictEqual([...seenTools[0]].sort(), ['get_current_time', 'list_chat_resources', 'read_chat_resource', 'search_memory']);
+    assert(/PostgreSQL/.test(text), text);
   } finally {
     gemini.createModel = original;
     gemini.clearKey('gemini');

@@ -25,7 +25,7 @@ These are downloaded or used separately, under their own terms:
 - Claude Desktop and Claude Code, which can use Athar's memory, are products
   of Anthropic under their own terms.
 
-Components included (20): @ai-sdk/gateway, @ai-sdk/google, @ai-sdk/provider, @ai-sdk/provider-utils, @standard-schema/spec, @vercel/oidc, @workflow/serde, ai, ai-sdk-ollama, eventsource-parser, json-schema, jsonrepair, katex, marked, node-ensure, ollama, pdf-parse, undici, whatwg-fetch, zod
+Components included (18): @ai-sdk/gateway, @ai-sdk/google, @ai-sdk/provider, @ai-sdk/provider-utils, @standard-schema/spec, @vercel/oidc, @workflow/serde, ai, ai-sdk-ollama, eventsource-parser, json-schema, jsonrepair, katex, marked, ollama, undici, whatwg-fetch, zod
 
 ==============================================================================
 @ai-sdk/gateway 4.0.103  (Apache-2.0)
@@ -1887,33 +1887,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-node-ensure 0.0.0  (MIT)
-https://github.com/bauerca/node-ensure
-==============================================================================
-
-MIT License
-
-Copyright (c) Carl A. Bauer
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-==============================================================================
 ollama 0.6.3  (MIT)
 https://github.com/ollama/ollama-js
 ==============================================================================
@@ -1921,33 +1894,6 @@ https://github.com/ollama/ollama-js
 MIT License
 
 Copyright (c) 2023 Saul
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-pdf-parse 1.1.4  (MIT)
-https://github.com/mehmet-kozan/pdf-parse
-==============================================================================
-
-The MIT License (MIT)
-
-Copyright (c) 2017 Mehmet Kozan
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

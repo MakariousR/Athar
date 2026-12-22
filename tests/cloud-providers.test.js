@@ -93,7 +93,7 @@ test('Gemini gets its whole context: the window Google lists, and the whole conv
   assert(list.every((m) => m.contextTokens === 1048576));
   const { buildMessages } = client._internals;
   const history = Array.from({ length: 30 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: `message ${i}` }));
-  const count = (ctx) => buildMessages('next', ctx, history, [], null, [], null, '').filter((m) => m.role !== 'system').length;
+  const count = (ctx) => buildMessages('next', ctx, history).filter((m) => m.role !== 'system').length;
   assert.strictEqual(count({ toolsAvailable: true }), 12, 'a local model: the last 12 messages');
   assert.strictEqual(count({ toolsAvailable: true, wholeConversation: true }), 30, 'a cloud model: all of them');
 });

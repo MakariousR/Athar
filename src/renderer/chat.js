@@ -19,13 +19,7 @@ const chatView         = document.getElementById('chatView');
 const messageList      = document.getElementById('messageList');
 const messageInput     = document.getElementById('messageInput');
 const sendBtn          = document.getElementById('sendBtn');
-const attachImgBtn     = document.getElementById('attachImgBtn');
-const imageFileInput   = document.getElementById('imageFileInput');
-const imagePreviewBar  = document.getElementById('imagePreviewBar');
-const attachDocBtn     = document.getElementById('attachDocBtn');
-const documentFileInput = document.getElementById('documentFileInput');
 const docPreviewBar    = document.getElementById('docPreviewBar');
-const inputContainer   = document.getElementById('inputContainer');
 const sessionResourcesBar  = document.getElementById('sessionResourcesBar');
 const sessionResourcesList = document.getElementById('sessionResourcesList');
 const modelSelect           = document.getElementById('modelSelect');
@@ -43,19 +37,6 @@ const setupSelectedBtn      = document.getElementById('setupSelectedBtn');
 const setupModelSelect      = document.getElementById('setupModelSelect');
 const setupCapCard          = document.getElementById('setupCapCard');
 
-const workspaceZone         = document.getElementById('workspaceZone');
-const workspaceText         = document.getElementById('workspaceText');
-const clearWorkspaceBtn     = document.getElementById('clearWorkspaceBtn');
-
-const permissionModal       = document.getElementById('permissionModal');
-const permSub               = document.getElementById('permSub');
-const permToolName          = document.getElementById('permToolName');
-const permTarget            = document.getElementById('permTarget');
-const permPreviewBlock      = document.getElementById('permPreviewBlock');
-const permContent           = document.getElementById('permContent');
-const permDenyBtn           = document.getElementById('permDenyBtn');
-const permApproveBtn        = document.getElementById('permApproveBtn');
-
 const settingsModal         = document.getElementById('settingsModal');
 const settingsBtn           = document.getElementById('settingsBtn');
 const sidebarSettingsBtn    = document.getElementById('sidebarSettingsBtn');
@@ -70,13 +51,9 @@ const headerModelName       = document.getElementById('headerModelName');
 
 // ── App state ─────────────────────────────────────────────────────────────────
 let activeSessionId      = null;
-let activeWorkspaceDir   = null;
-let currentPermissionReqId = null;
-const permissionQueue    = [];   // requests waiting behind the one on screen (tools can run in parallel)
 let memoryStats          = null; // latest stats from the main process (counts per source, indexing progress)
 let lastImportNote       = '';   // summary of the most recent import, kept visible in the status line
-let attachedImages       = [];   // [{ name, dataUrl, base64 }]
-let attachedDocuments    = [];   // metadata only: [{ id, name, ext, size, pageCount, lineCount, charCount, noText, reused }] — text stays in the main process
+let attachedDocuments    = [];   // past conversations attached with "Ask about this" (metadata only: the text stays in the main process)
 
 const CHAT_MODEL  = 'qwen2.5:7b';
 const EMBED_MODEL = 'bge-m3';
@@ -322,12 +299,11 @@ function renderCapCard(modelName, containerEl) {
   if (!containerEl) return;
   const info = getModelInfo(modelName);
   const toolsRow = info.tools === undefined ? '' : info.tools
-    ? '<div class="cap-row"><span>Tools:</span> <span class="cap-val">✓ memory search, files</span></div>'
-    : '<div class="cap-row cap-warn"><span>Tools:</span> <span class="cap-val">✗ not supported — can\'t search your memory or read files on its own (memory excerpts are still added)</span></div>';
+    ? '<div class="cap-row"><span>Tools:</span> <span class="cap-val">✓ searches your memory on its own</span></div>'
+    : '<div class="cap-row cap-warn"><span>Tools:</span> <span class="cap-val">✗ not supported — can\'t search your memory on its own (memory excerpts are still added)</span></div>';
   containerEl.innerHTML = `
     <div class="cap-title">
       <span>${escapeHtml(info.label)}</span>
-      <span class="cap-badge ${info.vision ? 'vision' : ''}">${info.vision ? 'Images + text' : 'Text only'}</span>
     </div>
     ${info.cloud
     ? `<div class="cap-row"><span>Runs on:</span> <span class="cap-val">${CLOUD_PROVIDERS[info.cloud].company}'s servers (needs internet)</span></div>`
@@ -365,7 +341,7 @@ function scheduleRender() {
   requestAnimationFrame(() => {
     renderScheduled = false;
     if (liveRun && liveRun.textEl) {
-      renderAnswerInto(liveRun.textEl, liveRun.text, liveRun.webSources);
+      renderAnswerInto(liveRun.textEl, liveRun.text);
       scrollToBottom();
     }
   });
@@ -381,7 +357,7 @@ function mountLiveRun() {
   for (const step of liveRun.steps) addThoughtStep(bubble, step);
   if (liveRun.progress) addThoughtStep(bubble, liveRun.progress);
   if (liveRun.text) {
-    renderAnswerInto(textEl, liveRun.text, liveRun.webSources);
+    renderAnswerInto(textEl, liveRun.text);
     if (liveRun.sources) { renderSourceChips(bubble, liveRun.sources); liveRun.sourcesShown = true; }
   } else {
     bubble.classList.add('typing-indicator');
@@ -424,12 +400,6 @@ window.api.onChatStatus(({ sessionId, status }) => {
   if (info.type === 'reset') {
     liveRun.text = '';
     if (liveRun.textEl) liveRun.textEl.innerHTML = '';
-    return;
-  }
-  // The pages this answer may cite as [1], [2]…: links once the text cites them
-  if (info.type === 'web-sources') {
-    liveRun.webSources = info.sources || [];
-    if (liveRun.textEl && liveRun.text) scheduleRender();
     return;
   }
   if (info.type === 'progress') liveRun.progress = info;
@@ -905,133 +875,7 @@ async function enterApp() {
   loadSessionList();
   loadModelSelector();
   await initSavedHistory();
-  await initWorkspace();
-  setupPermissionModal();
   offerUnfinishedDownload();
-}
-
-async function initWorkspace() {
-  try {
-    const res = await window.api.getWorkspace();
-    if (res.success && res.workspacePath) {
-      setWorkspaceUI(res.workspacePath);
-    } else {
-      setWorkspaceUI(null);
-    }
-  } catch (e) {
-    setWorkspaceUI(null);
-  }
-}
-
-function setWorkspaceUI(folderPath) {
-  activeWorkspaceDir = folderPath;
-  if (folderPath) {
-    const folderName = folderPath.split(/[/\\]/).pop() || folderPath;
-    workspaceText.textContent = folderName;
-    workspaceZone.title = `Project folder (read-only): ${folderPath}`;
-    workspaceZone.classList.add('active');
-    clearWorkspaceBtn.classList.remove('hidden');
-  } else {
-    workspaceText.textContent = 'Choose a folder…';
-    workspaceZone.title = 'Let the assistant read a project folder (read-only — it can never change your files)';
-    workspaceZone.classList.remove('active');
-    clearWorkspaceBtn.classList.add('hidden');
-  }
-  if (typeof updateCapabilityUI === 'function' && modelLimits) updateCapabilityUI();
-}
-
-if (workspaceZone) {
-  workspaceZone.addEventListener('click', async (e) => {
-    if (e.target.closest('#clearWorkspaceBtn')) return;
-    if (!modelSupport().tools) { updateCapabilityUI(); return; } // note explains why it's off
-    const res = await window.api.selectWorkspace();
-    if (res.success && res.workspacePath) {
-      setWorkspaceUI(res.workspacePath);
-    }
-  });
-}
-
-if (clearWorkspaceBtn) {
-  clearWorkspaceBtn.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    await window.api.clearWorkspace();
-    setWorkspaceUI(null);
-  });
-}
-
-function buildPermissionPreview(toolName, args) {
-  // Explanation written by the main process (e.g. why an unfamiliar web address needs approval).
-  return args.preview || '';
-}
-
-function showPermissionRequest(data) {
-  const { requestId, toolName, args = {} } = data;
-  currentPermissionReqId = requestId;
-
-  const waiting = permissionQueue.length;
-  const baseSub = 'The AI model is asking for permission:';
-  permSub.textContent = waiting > 0 ? `${baseSub} (${waiting} more request${waiting > 1 ? 's' : ''} waiting)` : baseSub;
-
-  permToolName.textContent = toolName;
-  permTarget.textContent = args.url || args.rel_path || args.files || args.target || args.name || args.message || 'Workspace Repository';
-
-  const previewContent = buildPermissionPreview(toolName, args);
-  if (previewContent) {
-    permContent.textContent = previewContent;
-    permPreviewBlock.classList.remove('hidden');
-  } else {
-    permPreviewBlock.classList.add('hidden');
-  }
-
-  permissionModal.classList.remove('hidden');
-}
-
-function answerPermission(approved) {
-  if (currentPermissionReqId) {
-    window.api.respondToolPermission(currentPermissionReqId, approved);
-    currentPermissionReqId = null;
-  }
-  showNextPermissionRequest();
-}
-
-// Tools can run in parallel, so several requests may be waiting: show the next one.
-function showNextPermissionRequest() {
-  const next = permissionQueue.shift();
-  if (next) showPermissionRequest(next);
-  else permissionModal.classList.add('hidden');
-}
-
-/** Stop was pressed (or the request timed out): the question is gone, answered "no" by the app. */
-function cancelPermissionRequest({ requestId }) {
-  if (requestId === currentPermissionReqId) {
-    currentPermissionReqId = null;
-    showNextPermissionRequest();
-    return;
-  }
-  const i = permissionQueue.findIndex((r) => r.requestId === requestId);
-  if (i < 0) return;
-  permissionQueue.splice(i, 1);
-  const waiting = permissionQueue.length;
-  permSub.textContent = permSub.textContent.replace(/ \(\d+ more requests? waiting\)$/, '') +
-    (waiting ? ` (${waiting} more request${waiting > 1 ? 's' : ''} waiting)` : '');
-}
-
-function setupPermissionModal() {
-  window.api.onToolPermissionRequest((data) => {
-    if (currentPermissionReqId) {
-      permissionQueue.push(data);
-      const waiting = permissionQueue.length;
-      permSub.textContent = permSub.textContent.replace(/ \(\d+ more requests? waiting\)$/, '') +
-        ` (${waiting} more request${waiting > 1 ? 's' : ''} waiting)`;
-      return;
-    }
-    showPermissionRequest(data);
-  });
-
-  window.api.onToolPermissionCancel(cancelPermissionRequest);
-
-  permDenyBtn.addEventListener('click', () => answerPermission(false));
-  permApproveBtn.addEventListener('click', () => answerPermission(true));
 }
 
 async function initSavedHistory() {
@@ -1237,10 +1081,9 @@ async function loadModelSelector() {
       if (fit) opt.dataset.fit = fit;
       const sizeStr = inst ? formatBytes(inst.size) : `${formatBytes(entry.sizeBytes)} download`;
       const noTools = caps ? !caps.includes('tools') : entry.tools === false;
-      const vision = caps ? caps.includes('vision') : entry.vision;
       // The colour level in words; the exact memory figures are in the details card
       opt.dataset.meta = [fit ? FIT_SHORT[fit] : null, sizeStr,
-        vision ? 'sees images' : null, entry.thinking ? 'reasoning' : null, noTools ? 'no tools' : null].filter(Boolean).join(' · ');
+        entry.thinking ? 'reasoning' : null, noTools ? 'no tools' : null].filter(Boolean).join(' · ');
       if (entry.name === recommended) opt.dataset.badge = 'Recommended';
       opt.textContent = inst
         ? `✓  ${entry.label}  (${sizeStr})${noTools ? '  · no tools' : ''}`
@@ -1448,30 +1291,25 @@ document.addEventListener('mousedown', (e) => {
   if (!e.target.closest('#modelPicker')) closeModelPicker();
 });
 
-// ── Model capabilities → which features are available ─────────────────────────
+// ── Model capabilities ─────────────────────────────────────────────────────────
 // Decided from what Ollama reports for the selected model (/api/show
-// "capabilities"), so any model — including ones installed later — gets the
-// right features without a hand-maintained list.
-//   vision → images            tools → project folder, opening links,
-//                                       reading files on demand, deeper memory search
-// If Ollama doesn't report capabilities (older versions), assume tools work
-// and use the catalog's vision flag.
+// "capabilities"). A model with tool calling searches the memory again on its
+// own when the excerpts found for the message aren't enough. If Ollama doesn't
+// report capabilities (older versions), assume tools work.
 
 function modelSupport(modelName = activeModel) {
   const caps = installedCapabilities.get(modelName);
   if (!caps) {
-    const info = getModelInfo(modelName);
-    return { known: false, vision: Boolean(info.vision), tools: true };
+    return { known: false, tools: true };
   }
-  return { known: true, vision: caps.includes('vision'), tools: caps.includes('tools') };
+  return { known: true, tools: caps.includes('tools') };
 }
 
 const modelLimits    = document.getElementById('modelLimits');
 const composerNotice = document.getElementById('composerNotice');
-const workspaceNote  = document.getElementById('workspaceNote');
 let composerNoticeTimer = null;
 
-/** A short-lived message under the composer (e.g. "this model can't see images"). */
+/** A short-lived message under the composer (e.g. "choose a model first"). */
 function showComposerNotice(text) {
   composerNotice.textContent = text;
   composerNotice.classList.remove('hidden');
@@ -1483,154 +1321,24 @@ function modelDisplayName(modelName = activeModel) {
   return getModelInfo(modelName).label || modelName;
 }
 
-/** Applies the selected model's capabilities everywhere in the UI. Call after switching model. */
-// ── "Search" button in the message box ───────────────────────────────────────
-// Off by default: the model may search the web and open links only while it's
-// on, and only models that use it well can (14B+ local models and Gemini).
-// Remembered between app starts.
-const webSearchToggle = document.getElementById('webSearchToggle');
-const WEB_SEARCH_KEY = 'athar.searchOn';
-let webSearchOn = false;
-let webSearchAvailable = false; // the selected model may search
-try { webSearchOn = localStorage.getItem(WEB_SEARCH_KEY) === 'true'; } catch { /* storage unavailable */ }
-
-function renderWebSearchToggle() {
-  const on = webSearchOn && webSearchAvailable;
-  webSearchToggle.classList.toggle('active', on);
-  webSearchToggle.classList.toggle('unavailable', !webSearchAvailable);
-  webSearchToggle.setAttribute('aria-pressed', String(on));
-  webSearchToggle.title = !webSearchAvailable
-    ? `${modelDisplayName()} can't search the web — choose a larger model (14B or more) or Gemini to use Search.`
-    : on
-      ? 'Search is on: the model may search the web and open links for this chat\'s answers. Click to turn off.'
-      : 'Search is off: nothing goes online. Click to let the model search the web and open links.';
-}
-webSearchToggle.addEventListener('click', () => {
-  if (!webSearchAvailable) { showComposerNotice(webSearchToggle.title); return; }
-  webSearchOn = !webSearchOn;
-  try { localStorage.setItem(WEB_SEARCH_KEY, String(webSearchOn)); } catch { /* storage unavailable */ }
-  renderWebSearchToggle();
-});
-
-/** Whether the selected model may search: asked once per model. */
-const searchAbility = new Map();
-async function refreshWebSearchAvailability() {
-  const model = activeModel;
-  if (!searchAbility.has(model)) {
-    try { searchAbility.set(model, Boolean((await window.api.modelCanSearch(model)).canSearch)); } catch { searchAbility.set(model, false); }
-  }
-  if (model === activeModel) { webSearchAvailable = searchAbility.get(model); renderWebSearchToggle(); }
-}
-renderWebSearchToggle();
-
+/** Applies the selected model's capabilities to the UI. Call after switching model. */
 function updateCapabilityUI() {
-  refreshWebSearchAvailability();
   const support = modelSupport();
   const name = modelDisplayName();
 
-  // Images need vision
-  attachImgBtn.classList.toggle('hidden', !support.vision);
-  attachImgBtn.title = `Attach an image for ${name}`;
-  if (!support.vision && attachedImages.length > 0) {
-    clearAttachedImages();
-    showComposerNotice(`${name} can't see images, so the attached image was removed.`);
-  }
-
-  // Everything below needs tool calling
   if (support.tools) {
     modelLimits.classList.add('hidden');
     modelLimits.innerHTML = '';
   } else {
     modelLimits.innerHTML =
       `<span class="model-limits-text"><strong>${escapeHtml(name)}</strong> has limited features: ` +
-      'web search is automatic only (it can\'t open links), attached files are read as excerpts, ' +
-      'the project folder is off.</span> ' +
+      'it answers from the excerpts Athar finds for each message, but can\'t search your memory again on its own.</span> ' +
       '<button type="button" class="model-limits-link">Change model</button>';
-    modelLimits.title = 'This model does not support tool calling. It still gets your memories ' +
-      'and automatic web research for up-to-date questions. For full features, choose a model marked with tool support.';
+    modelLimits.title = 'This model does not support tool calling. It still gets the memories found for each message. ' +
+      'For deeper answers, choose a model with tool support.';
     modelLimits.querySelector('.model-limits-link').addEventListener('click', openSettingsModal);
     modelLimits.classList.remove('hidden');
   }
-
-  // Project folder (in Settings)
-  workspaceZone.classList.toggle('disabled', !support.tools);
-  if (support.tools) {
-    workspaceNote.classList.add('hidden');
-  } else {
-    workspaceNote.textContent = activeWorkspaceDir
-      ? `Not used with ${name}: it can't read files (no tool support). Your folder stays selected for when you switch back.`
-      : `Not available with ${name}: it can't read files (no tool support). Choose a model with tool support to use a project folder.`;
-    workspaceNote.classList.remove('hidden');
-  }
-}
-
-function clearAttachedImages() {
-  queueMicrotask(updateSendState); // attachments changed
-  attachedImages = [];
-  if (imagePreviewBar) {
-    imagePreviewBar.innerHTML = '';
-    imagePreviewBar.classList.add('hidden');
-  }
-  if (imageFileInput) imageFileInput.value = '';
-}
-
-function removeAttachedImage(index) {
-  attachedImages.splice(index, 1);
-  renderImagePreviews();
-}
-
-function renderImagePreviews() {
-  queueMicrotask(updateSendState); // attachments changed
-  if (!imagePreviewBar) return;
-  if (attachedImages.length === 0) {
-    imagePreviewBar.innerHTML = '';
-    imagePreviewBar.classList.add('hidden');
-    return;
-  }
-  imagePreviewBar.innerHTML = '';
-  imagePreviewBar.classList.remove('hidden');
-
-  attachedImages.forEach((img, idx) => {
-    const chip = document.createElement('div');
-    chip.className = 'image-preview-chip';
-    chip.innerHTML = `
-      <img src="${img.dataUrl}" alt="" />
-      <div class="image-preview-info">
-        <span class="image-preview-name">${escapeHtml(img.name)}</span>
-      </div>
-      <button type="button" class="image-preview-remove" title="Remove image" aria-label="Remove">${ICONS.close}</button>
-    `;
-    chip.querySelector('.image-preview-remove').addEventListener('click', (e) => {
-      e.stopPropagation();
-      removeAttachedImage(idx);
-    });
-    imagePreviewBar.appendChild(chip);
-  });
-}
-
-function addImageFile(file) {
-  if (!file || !file.type.startsWith('image/')) return;
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    const dataUrl = e.target.result;
-    const base64 = dataUrl.split(',')[1];
-    attachedImages.push({
-      name: file.name || 'Pasted Image',
-      dataUrl,
-      base64
-    });
-    renderImagePreviews();
-  };
-  reader.readAsDataURL(file);
-}
-
-if (attachImgBtn && imageFileInput) {
-  attachImgBtn.addEventListener('click', () => imageFileInput.click());
-  imageFileInput.addEventListener('change', (e) => {
-    if (e.target.files && e.target.files[0]) {
-      addImageFile(e.target.files[0]);
-    }
-  });
 }
 
 function clearAttachedDocuments() {
@@ -1640,14 +1348,13 @@ function clearAttachedDocuments() {
     docPreviewBar.innerHTML = '';
     docPreviewBar.classList.add('hidden');
   }
-  if (documentFileInput) documentFileInput.value = '';
 }
 
 async function removeAttachedDocument(index) {
   const [doc] = attachedDocuments.splice(index, 1);
   renderDocumentPreviews();
-  // Un-attaching a file that was only just added (not pre-existing in this chat) also
-  // removes it from the session, so cancelled attachments don't linger as resources.
+  // Un-attaching a conversation that was only just added (not already in this chat) also
+  // removes it from the chat, so cancelled attachments don't linger.
   if (doc && doc.id && !doc.reused && activeSessionId) {
     await window.api.removeResource(activeSessionId, doc.id);
     renderSessionResourcesUI(activeSessionId);
@@ -1701,7 +1408,7 @@ function renderDocumentPreviews() {
         <span class="doc-preview-name">${escapeHtml(doc.name)}</span>
         <span class="doc-preview-meta">${escapeHtml(details)}</span>
       </div>
-      <button type="button" class="doc-preview-remove" title="Remove document" aria-label="Remove">${ICONS.close}</button>
+      <button type="button" class="doc-preview-remove" title="Remove" aria-label="Remove">${ICONS.close}</button>
     `;
     chip.querySelector('.doc-preview-remove').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1736,84 +1443,18 @@ async function renderSessionResourcesUI(sessionId) {
       <span class="resource-chip-icon">${icon}</span>
       <span class="resource-chip-name">${escapeHtml(r.name)}</span>
       <span class="resource-chip-meta">(${escapeHtml(details)})</span>
-      <button type="button" class="resource-chip-remove" title="Remove resource from session" aria-label="Remove">${ICONS.close}</button>
+      <button type="button" class="resource-chip-remove" title="Remove from this chat" aria-label="Remove">${ICONS.close}</button>
     `;
 
     chip.querySelector('.resource-chip-remove').addEventListener('click', async (e) => {
       e.stopPropagation();
-      if (confirm(`Remove resource "${r.name}" from this chat session?`)) {
+      if (confirm(`Remove "${r.name}" from this chat?`)) {
         await window.api.removeResource(sessionId, r.id);
         renderSessionResourcesUI(sessionId);
       }
     });
 
     sessionResourcesList.appendChild(chip);
-  });
-}
-
-async function addDocumentFile(file) {
-  if (!file) return;
-  try {
-    const filePath = window.api.getFilePath(file);
-    if (!filePath) return;
-    if (!activeSessionId) return;
-    const result = await window.api.addResource(activeSessionId, filePath);
-    if (result.success) {
-      // Identical content already attached → don't show it twice
-      if (!attachedDocuments.some((d) => d.id === result.resource.id)) {
-        attachedDocuments.push({ ...result.resource, reused: result.reused });
-      }
-      renderSessionResourcesUI(activeSessionId);
-      renderDocumentPreviews();
-    } else {
-      alert(`Failed to read document: ${result.error}`);
-    }
-  } catch (err) {
-    alert(`Document processing error: ${err.message}`);
-  }
-}
-
-if (attachDocBtn && documentFileInput) {
-  attachDocBtn.addEventListener('click', () => documentFileInput.click());
-  documentFileInput.addEventListener('change', async (e) => {
-    if (e.target.files && e.target.files.length > 0) {
-      for (const file of e.target.files) {
-        await addDocumentFile(file);
-      }
-      documentFileInput.value = '';
-    }
-  });
-}
-
-// Drag & drop support for both documents and images on input container
-if (inputContainer) {
-  ['dragenter', 'dragover'].forEach((eventName) => {
-    inputContainer.addEventListener(eventName, (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      inputContainer.classList.add('drag-over');
-    });
-  });
-
-  ['dragleave', 'drop'].forEach((eventName) => {
-    inputContainer.addEventListener(eventName, (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      inputContainer.classList.remove('drag-over');
-    });
-  });
-
-  inputContainer.addEventListener('drop', async (e) => {
-    const files = e.dataTransfer && e.dataTransfer.files;
-    if (!files || files.length === 0) return;
-    for (const file of files) {
-      if (file.type && file.type.startsWith('image/')) {
-        if (modelSupport().vision) addImageFile(file);
-        else showComposerNotice(`${modelDisplayName()} can't see images. Choose a vision model (marked "Vision + Text") in Settings to send images.`);
-      } else {
-        await addDocumentFile(file);
-      }
-    }
   });
 }
 
@@ -2020,7 +1661,6 @@ async function openSession(id) {
   renderMessages(session ? session.messages || [] : []);
   updateSendState(); // Stop if this chat's answer is still being written, Send otherwise
   clearAttachedDocuments();
-  clearAttachedImages();
   renderSessionResourcesUI(id);
   showChatView();
   scrollToBottom();
@@ -2211,7 +1851,6 @@ function renderMessages(messages) {
       finishThoughtBox(bubble);
     }
     if (msg.role === 'assistant' && msg.sources && msg.sources.length) renderSourceChips(bubble, msg.sources);
-    if (msg.role === 'assistant' && msg.webSources && msg.webSources.length) renderAnswerInto(textEl, msg.text, msg.webSources);
   }
   mountLiveRun(); // this chat's answer is still being written
   updateEmptyChatState();
@@ -2360,100 +1999,9 @@ function renderSourceChips(bubbleEl, sources) {
   if (body) body.appendChild(wrap);
 }
 
-// ── Web sources: [3] / [2, 5] / [1–4] in an answer → links to the pages it read ──
-const WEB_CITATION_RE = /\[(\d{1,3}(?:\s*[,–-]\s*\d{1,3})*)\]/g;
-
-/** "2, 5" → [2, 5]; "1–4" → [1, 2, 3, 4] */
-function citedNumbers(group) {
-  const out = [];
-  for (const part of group.split(/\s*,\s*/)) {
-    const range = /^(\d+)\s*[–-]\s*(\d+)$/.exec(part);
-    if (range) { for (let n = Number(range[1]); n <= Number(range[2]) && n - Number(range[1]) < 50; n++) out.push(n); }
-    else out.push(Number(part));
-  }
-  return out;
-}
-
-const siteName = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } };
-
-/**
- * Turns the answer's web citations into small links (outside code), and lists
- * the cited pages under the answer. Returns the numbers that were cited.
- */
-function linkWebCitations(textEl, webSources) {
-  if (!textEl || !webSources || !webSources.length) return new Set();
-  const byN = new Map(webSources.map((s) => [s.n, s]));
-  const cited = new Set();
-  const walker = document.createTreeWalker(textEl, NodeFilter.SHOW_TEXT, {
-    acceptNode: (node) => (node.parentElement.closest('pre, code, a, .katex') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
-  });
-  const nodes = [];
-  while (walker.nextNode()) if (/\[\d/.test(walker.currentNode.nodeValue)) nodes.push(walker.currentNode);
-  for (const node of nodes) {
-    const text = node.nodeValue;
-    const frag = document.createDocumentFragment();
-    let last = 0;
-    for (const m of text.matchAll(WEB_CITATION_RE)) {
-      const nums = citedNumbers(m[1]);
-      if (!nums.length || !nums.every((n) => byN.has(n))) continue; // not a citation of these pages: leave it as written
-      frag.appendChild(document.createTextNode(text.slice(last, m.index).replace(/[ \t]+$/, '')));
-      const sup = document.createElement('sup');
-      sup.className = 'web-cite';
-      nums.forEach((n) => {
-        const s = byN.get(n);
-        cited.add(n);
-        const a = document.createElement('a');
-        a.href = s.url;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        a.textContent = String(n);
-        a.title = `${s.title} · ${siteName(s.url)}`;
-        sup.appendChild(a);
-      });
-      frag.appendChild(sup);
-      last = m.index + m[0].length;
-    }
-    if (last === 0) continue;
-    frag.appendChild(document.createTextNode(text.slice(last)));
-    node.replaceWith(frag);
-  }
-  return cited;
-}
-
-/** The pages under an answer: the ones it cited, by number (or every page read, if it cited none). */
-function renderWebSources(bubbleEl, webSources, cited) {
-  const body = bubbleEl && bubbleEl.querySelector('.message-body');
-  if (!body) return;
-  const existing = body.querySelector('.web-sources');
-  if (existing) existing.remove();
-  if (!webSources || !webSources.length) return;
-  const shown = cited && cited.size ? webSources.filter((s) => cited.has(s.n)) : webSources;
-  const wrap = document.createElement('div');
-  wrap.className = 'web-sources';
-  const label = document.createElement('span');
-  label.className = 'source-chips-label';
-  label.textContent = cited && cited.size ? 'Sources' : 'Pages read';
-  wrap.appendChild(label);
-  for (const s of shown) {
-    const a = document.createElement('a');
-    a.className = 'web-source';
-    a.href = s.url;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.title = s.url;
-    a.innerHTML = `<span class="web-source-n">${s.n}</span><span class="web-source-title"></span><span class="web-source-site"></span>`;
-    a.querySelector('.web-source-title').textContent = s.title;
-    a.querySelector('.web-source-site').textContent = siteName(s.url);
-    wrap.appendChild(a);
-  }
-  body.appendChild(wrap);
-}
-
-/** An assistant answer: markdown, memory citations hidden, web citations as links, its sources listed. */
-function renderAnswerInto(textEl, text, webSources) {
+/** An assistant answer: markdown, with the memory citations hidden (the source chips show them). */
+function renderAnswerInto(textEl, text) {
   textEl.innerHTML = renderMarkdown(stripCitations(text));
-  const cited = linkWebCitations(textEl, webSources);
-  renderWebSources(textEl.closest('.message'), webSources, cited);
 }
 
 function escapeHtml(str) {
@@ -2593,7 +2141,7 @@ const sessionsWithNewAnswer = new Set(); // finished while the user was in anoth
 async function sendMessage() {
   if (liveRun || !activeSessionId) return;
   const text = messageInput.value.trim();
-  if (!text && attachedImages.length === 0 && attachedDocuments.length === 0) return;
+  if (!text && attachedDocuments.length === 0) return;
   // No model to answer here (e.g. Athar is used as Claude's memory): say how to add one
   const selected = modelSelect.options[modelSelect.selectedIndex];
   if (!selected || selected.dataset.installed !== 'true') {
@@ -2603,13 +2151,10 @@ async function sendMessage() {
     return;
   }
 
-  const currentImagesBase64 = attachedImages.map((i) => i.base64);
-  const currentImagesDataUrl = attachedImages.map((i) => i.dataUrl);
   const currentDocs = [...attachedDocuments];
 
   messageInput.value = '';
   messageInput.style.height = 'auto';
-  clearAttachedImages();
   clearAttachedDocuments();
 
   const sessionId = activeSessionId;
@@ -2617,13 +2162,12 @@ async function sendMessage() {
   updateSendState();
   markGeneratingSession();
 
-  appendMessageBubble('user', text, currentImagesDataUrl, currentDocs);
+  appendMessageBubble('user', text, [], currentDocs);
   updateEmptyChatState();
   mountLiveRun();
   scrollToBottom();
 
-  const result = await window.api.chatSend(sessionId, text, activeModel, currentImagesBase64, currentDocs,
-    { searchOn: webSearchOn && webSearchAvailable });
+  const result = await window.api.chatSend(sessionId, text, activeModel, currentDocs);
 
   const run = liveRun;
   liveRun = null;
@@ -2631,11 +2175,10 @@ async function sendMessage() {
   if (run.bubble && run.sessionId === activeSessionId) {
     // The main process returns the final answer — the exact text it saved.
     // It can differ from the streamed tokens (a non-streamed fallback answer, an
-    // appended warning, a recovered tool result, "Stopped."), so it replaces them.
+    // appended note, a recovered tool result, "Stopped."), so it replaces them.
     const bubble = run.bubble;
     const textEl = run.textEl;
-    renderAnswerInto(textEl, result.success && typeof result.reply === 'string' ? result.reply : run.text,
-      (result.success && result.webSources) || run.webSources);
+    renderAnswerInto(textEl, result.success && typeof result.reply === 'string' ? result.reply : run.text);
     bubble.classList.remove('typing-indicator');
     if (result.success && result.stopped) addThoughtStep(bubble, { text: 'Stopped by you.' });
     finishThoughtBox(bubble);
@@ -2689,7 +2232,7 @@ messageInput.addEventListener('input', () => {
 
 /** Send is enabled only when there's something to send and no answer is in progress. */
 function updateSendState() {
-  const hasContent = messageInput.value.trim() || attachedImages.length > 0 || attachedDocuments.length > 0;
+  const hasContent = messageInput.value.trim() || attachedDocuments.length > 0;
   const stopMode = isLiveHere();
   sendBtn.classList.toggle('is-stop', stopMode);
   sendBtn.innerHTML = stopMode ? STOP_ICON : SEND_ICON;

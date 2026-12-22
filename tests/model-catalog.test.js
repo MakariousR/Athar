@@ -10,21 +10,21 @@ const chat = fs.readFileSync(path.join(ROOT, 'src/renderer/chat.js'), 'utf8');
 const { parseAdapters } = require(path.join(ROOT, 'src/main/hardware'));
 const byName = (n) => catalog.find((m) => m.name === n || (m.aliases || []).includes(n));
 
-test('the whole Ollama library: hundreds of models, every size, each with what it needs', () => {
-  assert(catalog.length >= 300, `only ${catalog.length} models`);
-  assert.strictEqual(new Set(catalog.map((m) => m.name)).size, catalog.length, 'no duplicates');
+test('the models Athar offers: the recommended ones, each with what it needs', () => {
+  const order = JSON.parse(chat.match(/const RECOMMENDED_ORDER = (\[[^\]]+\])/)[1].replace(/'/g, '"'));
+  assert.deepStrictEqual(catalog.map((m) => m.name).sort(), [...order].sort(), 'the catalog is exactly the recommended models');
+  const script = fs.readFileSync(path.join(ROOT, 'scripts/update-model-catalog.js'), 'utf8');
+  const scriptModels = [...script.slice(script.indexOf('const ATHAR_MODELS'), script.indexOf('};', script.indexOf('const ATHAR_MODELS'))).matchAll(/^  '([^']+)':/gm)].map((m) => m[1]);
+  assert.deepStrictEqual(scriptModels.sort(), [...order].sort(), 'the catalog script makes the same list');
   for (const m of catalog) {
     assert(m.name && m.label && m.desc, `${m.name}: name, label and description`);
     assert(m.sizeBytes > 1e7, `${m.name}: download size`);
     assert(m.vram > 0 && m.ram > 0 && m.ramMin > 0 && m.ramMin <= m.ram, `${m.name}: requirements ${m.vram}/${m.ram}/${m.ramMin}`);
     assert(m.vramMin > 2.3 && m.vramMin <= m.vram, `${m.name}: card at 8K ${m.vramMin} vs 16K ${m.vram}`);
     assert(m.ram * 0.75 * 1024 ** 3 > m.sizeBytes * 0.9, `${m.name}: RAM covers the model`);
-    assert(typeof m.tools === 'boolean' && typeof m.vision === 'boolean' && typeof m.thinking === 'boolean', m.name);
+    assert(m.tools === true && m.vision === false && typeof m.thinking === 'boolean', `${m.name}: tools, text only`);
   }
   for (let i = 1; i < catalog.length; i++) assert(catalog[i].sizeBytes >= catalog[i - 1].sizeBytes, 'smallest first');
-  // Every size of a big family
-  assert.deepStrictEqual(catalog.filter((m) => m.family === 'qwen3').map((m) => m.name),
-    ['qwen3:0.6b', 'qwen3:1.7b', 'qwen3:4b', 'qwen3:8b', 'qwen3:14b', 'qwen3:30b', 'qwen3:32b', 'qwen3:235b']);
 });
 
 test('requirements match the architecture (known models)', () => {
@@ -33,25 +33,11 @@ test('requirements match the architecture (known models)', () => {
   const q = byName('qwen2.5:7b');
   assert(q.vramMin >= 6.8 && q.vramMin <= 7.4, `qwen2.5:7b card at 8K ${q.vramMin}`);
   assert(q.vram >= 7.2 && q.vram <= 7.9, `qwen2.5:7b card at 16K ${q.vram}`);
-  // qwen3:8b caches 2.5× more per token than qwen2.5:7b: more memory for the same size class
-  assert(byName('qwen3:8b').vram > q.vram + 1.5);
-  // A mixture of experts still needs memory for all its experts
-  const moe = byName('qwen3:30b');
-  assert(moe.experts && moe.vram > 18, `qwen3:30b ${JSON.stringify(moe.experts)} ${moe.vram}`);
-  assert(byName('deepseek-r1:671b').ram > 400);
+  assert(byName('qwen3:14b').vram > q.vram + 4);
+  assert(byName('qwen3:4b').thinking && !q.thinking);
 });
 
-test('capabilities come from the models themselves', () => {
-  assert(byName('qwen2.5:7b').tools && !byName('qwen2.5:7b').vision);
-  assert(byName('qwen3:8b').thinking);
-  assert(byName('qwen2.5vl:7b').vision && byName('llama3.2-vision:11b').vision && byName('gemma3:4b').vision);
-  assert(!byName('gemma3:1b').vision, 'the 1B Gemma 3 is text only');
-  assert(!byName('gemma3:4b').tools, 'Gemma 3 has no tool calling in Ollama');
-});
-
-test('a family name alone is its default size ("mistral" = mistral:7b)', () => {
-  assert.strictEqual(byName('mistral').name, 'mistral:7b');
-  assert.strictEqual(byName('phi4-mini').name, 'phi4-mini:3.8b');
+test('a family name alone is its default size ("qwen2.5" = qwen2.5:7b)', () => {
   assert.strictEqual(byName('qwen2.5').name, 'qwen2.5:7b');
 });
 
@@ -77,9 +63,7 @@ test('how a model runs on a computer: on the card, mostly on it, or on the proce
   const on = (name) => laptop.modelFit(byName(name));
   assert.strictEqual(on('qwen3:4b'), 'gpu8', 'all of it on the card with 8K');
   assert.strictEqual(on('qwen2.5:7b'), 'mostly');
-  assert.strictEqual(on('qwen3:8b'), 'ram', 'only ~60% would fit on the card');
-  assert.strictEqual(on('gpt-oss:20b'), 'ram', 'the card holds part of it, so it fits in 16 GB of RAM');
-  assert.strictEqual(on('qwen3:30b'), 'no');
+  assert.strictEqual(on('qwen3:14b'), 'ram', 'too big for the card, so it runs in RAM');
   assert.strictEqual(order.find((n) => laptop.runsFast(on(n))), 'qwen2.5:7b', 'recommended: the strongest that runs fast');
 
   // A 24 GB card holds a 14B model and the search model
@@ -137,9 +121,9 @@ test('Apple Silicon Macs: the GPU uses the Mac\'s own memory, so models run fast
   const m16 = mac(16);
   assert.strictEqual(m16.modelFit(byName('qwen2.5:7b')), 'gpu', 'a 16 GB Mac runs a 7B model on its GPU');
   assert(/your Mac's graphics/.test(m16.fitText('gpu')), m16.fitText('gpu'));
-  assert.strictEqual(mac(64).modelFit(byName('qwen3:30b')), 'gpu', 'a 64 GB Mac runs the 30B mixture of experts on its GPU');
+  assert.strictEqual(mac(64).modelFit(byName('qwen3:14b')), 'gpu', 'a 64 GB Mac runs the 14B model on its GPU');
   // The GPU's share doesn't free the Mac's memory: a model too big for it is judged on memory alone
-  assert.notStrictEqual(m16.modelFit(byName('qwen3:32b')), 'mostly');
+  assert.strictEqual(mac(8).modelFit(byName('qwen2.5:7b')), 'no');
 });
 
 
